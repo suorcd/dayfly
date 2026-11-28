@@ -85,12 +85,12 @@ table{border-collapse:collapse;width:100%;table-layout:fixed} th,td{text-align:l
 .col-link{width:26ch}
 .col-title{width:13ch}
 .col-filename{width:22ch}
-.col-content-type{width:6rem}
+.col-content-type{width:8.5rem}
 .col-size{width:8ch}
 .col-created{width:22ch}
 .col-ttl{width:4ch}
 .col-action{width:9ch}
-.content-type-cell{display:block;max-width:calc(5rem - 1ch);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.content-type-cell{display:block;max-width:calc(7.5rem - 1ch);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .size-cell{text-align:right;white-space:nowrap}
 .size-unit{display:inline-block;min-width:3ch;text-align:left;margin-left:.4ch}
 th:nth-child(4){text-align:center}
