@@ -2509,6 +2509,14 @@ async fn list_page_table_fits_the_body_width() {
         total <= 1180.0,
         "the eight columns plus borders must fit the 1200px body: {total}px"
     );
+
+    // The Content-Type header has 12 characters. The column must hold
+    // the header text plus the cell padding.
+    let header_px = 12.0 * 9.6 + 0.8 * 16.0;
+    assert!(
+        width_px("col-content-type") >= header_px,
+        "the Content-Type column must fit its header"
+    );
 }
 
 #[tokio::test]
