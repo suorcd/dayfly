@@ -1,0 +1,24 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "America/Los_Angeles",
+  "schedule": ["before 6am on monday"],
+  "labels": ["dependencies"],
+  "nix": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "description": "Group Rust crate minor and patch updates",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "rust crate minor and patch updates"
+    },
+    {
+      "description": "Group GitHub Actions updates and pin to digests",
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions updates",
+      "pinDigests": true
+    }
+  ]
+}
