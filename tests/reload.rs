@@ -536,3 +536,44 @@ async fn a_reload_keeps_a_live_multipart_upload_active() {
         .expect("the live upload must complete");
     assert_eq!(stored.size, 6 * 1024 * 1024);
 }
+
+#[tokio::test]
+async fn reload_keeps_cleanup_loop_settings_and_warns_that_they_need_a_restart() {
+    let fake = FakeS3::start().await;
+    let mut old_config = fake.config();
+    old_config.cleanup_interval_seconds = 0;
+    old_config.cleanup_on_startup = false;
+    let state = AppState::new(
+        Store::from_config(old_config)
+            .await
+            .expect("test S3 config must build without network access"),
+    );
+
+    let mut new_config = fake.config();
+    new_config.cleanup_interval_seconds = 60;
+    new_config.cleanup_on_startup = true;
+    let report = reload_with_config(&state, new_config, "127.0.0.1:8080")
+        .await
+        .expect("a cleanup setting change must not fail the reload");
+
+    for field in [
+        "DAYFLY_CLEANUP_INTERVAL_SECONDS",
+        "DAYFLY_CLEANUP_ON_STARTUP",
+    ] {
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains(field) && warning.contains("restart")),
+            "the warning must name {field} and a restart: {:?}",
+            report.warnings
+        );
+        assert!(
+            !report.changed.contains(&field),
+            "the report must not claim that {field} changed: {:?}",
+            report.changed
+        );
+    }
+    assert_eq!(state.store().config.cleanup_interval_seconds, 0);
+    assert!(!state.store().config.cleanup_on_startup);
+}
