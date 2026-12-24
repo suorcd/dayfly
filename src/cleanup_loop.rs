@@ -8,9 +8,10 @@
 //! still drives.
 //!
 //! A pass reads its interval from the current store snapshot after each
-//! run, so a configuration reload can change the pace or stop the loop.
-//! A failed pass logs and counts, then the next pass runs on schedule.
-//! The loop never stops `serve`.
+//! run. A configuration reload keeps the cleanup settings, so a restart
+//! is necessary to change the interval or the startup pass. A failed
+//! pass logs and counts, then the next pass runs on schedule. The loop
+//! never stops `serve`.
 
 use std::sync::Arc;
 use std::time::Duration;

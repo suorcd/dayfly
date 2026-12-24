@@ -628,6 +628,8 @@ These settings need a restart:
 - `DAYFLY_METRICS_BIND`: the metrics listener is already bound.
 - `DAYFLY_ALLOW_UNAUTHENTICATED`: startup guard only.
 - `DAYFLY_MCP_LOCAL_ROOT`: an MCP handler resolves it at startup.
+- `DAYFLY_CLEANUP_INTERVAL_SECONDS`: the cleanup loop starts at startup.
+- `DAYFLY_CLEANUP_ON_STARTUP`: the cleanup loop starts at startup.
 
 A reload that names a different bind or a startup-only setting writes
 one warning and keeps the old value. A malformed file writes one error

@@ -85,6 +85,15 @@ pub async fn reload_with_config(
         warnings.push("DAYFLY_METRICS_BIND changed. A restart is necessary.".to_string());
         new_config.metrics_bind = old.config.metrics_bind;
     }
+    if new_config.cleanup_interval_seconds != old.config.cleanup_interval_seconds {
+        warnings
+            .push("DAYFLY_CLEANUP_INTERVAL_SECONDS changed. A restart is necessary.".to_string());
+        new_config.cleanup_interval_seconds = old.config.cleanup_interval_seconds;
+    }
+    if new_config.cleanup_on_startup != old.config.cleanup_on_startup {
+        warnings.push("DAYFLY_CLEANUP_ON_STARTUP changed. A restart is necessary.".to_string());
+        new_config.cleanup_on_startup = old.config.cleanup_on_startup;
+    }
     // The in-flight semaphores are built at startup. A reload keeps the
     // old caps and reports the change, like the bind address. The
     // timeouts are read per request and the S3 timeouts ride with the
