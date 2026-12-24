@@ -566,3 +566,107 @@ async fn sdk_failure_line_logs_the_code_not_the_debug_dump() {
         "the failure line must not carry the SDK debug dump: {line}"
     );
 }
+
+const SHORT_AND_SAFE_LIFECYCLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Rule>
+    <ID>short-pastes</ID>
+    <Filter><Prefix>pastes/</Prefix></Filter>
+    <Status>Enabled</Status>
+    <Expiration><Days>90</Days></Expiration>
+  </Rule>
+  <Rule>
+    <ID>disabled-words</ID>
+    <Filter><Prefix>words/</Prefix></Filter>
+    <Status>Disabled</Status>
+    <Expiration><Days>30</Days></Expiration>
+  </Rule>
+  <Rule>
+    <ID>safe-words</ID>
+    <Filter><Prefix>words/</Prefix></Filter>
+    <Status>Enabled</Status>
+    <Expiration><Days>3651</Days></Expiration>
+  </Rule>
+  <Rule>
+    <ID>unrelated-logs</ID>
+    <Filter><Prefix>logs/</Prefix></Filter>
+    <Status>Enabled</Status>
+    <Expiration><Days>10</Days></Expiration>
+  </Rule>
+</LifecycleConfiguration>"#;
+
+#[tokio::test(flavor = "current_thread")]
+async fn startup_lifecycle_check_warns_and_counts_a_short_enabled_rule() {
+    let fake = FakeS3::start().await;
+    fake.set_lifecycle_xml(SHORT_AND_SAFE_LIFECYCLE);
+    let metrics = Arc::new(dayfly::metrics::Metrics::new());
+    let store = Store::from_config_with_metrics(fake.config(), Some(metrics.clone()))
+        .await
+        .expect("test S3 config must build without network access");
+
+    let (captured, _guard) = capture_logs();
+    store.log_lifecycle_rules().await;
+
+    let logs = captured.text();
+    let warnings: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains("can delete an object before the maximum TTL"))
+        .collect();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "only the enabled rule that affects dayfly objects must warn: {logs}"
+    );
+    assert!(
+        warnings[0].contains("short-pastes"),
+        "the warning must name the rule: {}",
+        warnings[0]
+    );
+
+    let body = String::from_utf8(metrics.render().expect("metrics must render"))
+        .expect("metrics must be UTF-8");
+    assert!(
+        body.contains("dayfly_lifecycle_short_expiration_rules 1"),
+        "the metric must count the one short enabled rule: {body}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn startup_lifecycle_check_clears_the_metric_for_a_safe_rule_set() {
+    let fake = FakeS3::start().await;
+    fake.set_lifecycle_xml(SHORT_AND_SAFE_LIFECYCLE);
+    let metrics = Arc::new(dayfly::metrics::Metrics::new());
+    let store = Store::from_config_with_metrics(fake.config(), Some(metrics.clone()))
+        .await
+        .expect("test S3 config must build without network access");
+
+    let (captured, _guard) = capture_logs();
+    store.log_lifecycle_rules().await;
+    captured.0.lock().expect("log lock").clear();
+    fake.set_lifecycle_xml(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Rule>
+    <ID>safe-pastes</ID>
+    <Filter><Prefix>pastes/</Prefix></Filter>
+    <Status>Enabled</Status>
+    <Expiration><Days>3651</Days></Expiration>
+  </Rule>
+</LifecycleConfiguration>"#,
+    );
+    store.log_lifecycle_rules().await;
+
+    assert!(
+        !captured
+            .text()
+            .contains("can delete an object before the maximum TTL"),
+        "a safe rule set must not warn: {}",
+        captured.text()
+    );
+    let body = String::from_utf8(metrics.render().expect("metrics must render"))
+        .expect("metrics must be UTF-8");
+    assert!(
+        body.contains("dayfly_lifecycle_short_expiration_rules 0"),
+        "a safe rule set must clear the metric: {body}"
+    );
+}

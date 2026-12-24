@@ -2236,6 +2236,9 @@ impl Store {
     pub async fn log_lifecycle_rules(&self) {
         match self.lifecycle_rules().await {
             Ok(rules) if rules.is_empty() => {
+                if let Some(metrics) = &self.metrics {
+                    metrics.set_lifecycle_short_expiration_rules(0);
+                }
                 tracing::warn!(
                     bucket = %self.bucket,
                     "bucket has no lifecycle rules; expired objects stay in storage until a client or an operator deletes them"
@@ -2251,6 +2254,20 @@ impl Store {
                         expire_days = ?rule.expiration().and_then(|expiration| expiration.days()),
                         abort_after_days = ?rule.abort_incomplete_multipart_upload().and_then(|abort| abort.days_after_initiation()),
                         "bucket lifecycle rule"
+                    );
+                }
+                let short =
+                    crate::lifecycle::short_expiration_rules(&rules, self.config.max_ttl_days);
+                if let Some(metrics) = &self.metrics {
+                    metrics.set_lifecycle_short_expiration_rules(short.len() as i64);
+                }
+                for rule in short {
+                    tracing::warn!(
+                        bucket = %self.bucket,
+                        rule = rule.id().unwrap_or(""),
+                        expire_days = ?rule.expiration().and_then(|expiration| expiration.days()),
+                        max_ttl_days = self.config.max_ttl_days,
+                        "enabled bucket lifecycle rule can delete an object before the maximum TTL"
                     );
                 }
             }

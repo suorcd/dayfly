@@ -27,6 +27,7 @@ pub struct Metrics {
     rate_limited: IntCounter,
     in_flight_limited: IntCounter,
     multipart_orphans: IntCounter,
+    lifecycle_short_expiration_rules: IntGauge,
     cleanup_runs: IntCounter,
     cleanup_pastes_deleted: IntCounter,
     cleanup_aliases_deleted: IntCounter,
@@ -132,6 +133,12 @@ impl Metrics {
         )
         .expect("multipart orphan counter must be valid");
 
+        let lifecycle_short_expiration_rules = IntGauge::new(
+            "dayfly_lifecycle_short_expiration_rules",
+            "Enabled bucket lifecycle rules that can delete a dayfly object before the configured maximum TTL.",
+        )
+        .expect("lifecycle short expiration gauge must be valid");
+
         let cleanup_runs = IntCounter::new(
             "dayfly_cleanup_runs_total",
             "Cleanup passes run by the periodic cleanup loop.",
@@ -174,6 +181,7 @@ impl Metrics {
             Box::new(rate_limited.clone()),
             Box::new(in_flight_limited.clone()),
             Box::new(multipart_orphans.clone()),
+            Box::new(lifecycle_short_expiration_rules.clone()),
             Box::new(cleanup_runs.clone()),
             Box::new(cleanup_pastes_deleted.clone()),
             Box::new(cleanup_aliases_deleted.clone()),
@@ -203,6 +211,7 @@ impl Metrics {
             rate_limited,
             in_flight_limited,
             multipart_orphans,
+            lifecycle_short_expiration_rules,
             cleanup_runs,
             cleanup_pastes_deleted,
             cleanup_aliases_deleted,
@@ -279,6 +288,12 @@ impl Metrics {
     /// Record one stale multipart upload that the sweep aborted.
     pub fn count_multipart_orphan(&self) {
         self.multipart_orphans.inc();
+    }
+
+    /// Set the number of enabled lifecycle rules that can delete a dayfly
+    /// object before the configured maximum TTL.
+    pub fn set_lifecycle_short_expiration_rules(&self, count: i64) {
+        self.lifecycle_short_expiration_rules.set(count);
     }
 
     /// Record one cleanup pass that returned a report.
