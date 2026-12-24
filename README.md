@@ -1,8 +1,164 @@
 # dayfly
 
-Internal pastebin / file-share for LLM agents (and one human), backed by
-a private Garage bucket. One small Rust binary, two modes sharing one
-S3 core:
+[![CI](https://github.com/suorcd/dayfly/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/suorcd/dayfly/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/suorcd/dayfly)](https://github.com/suorcd/dayfly/releases)
+[![Container](https://img.shields.io/badge/ghcr.io-suorcd%2Fdayfly-blue?logo=docker&logoColor=white)](https://github.com/suorcd/dayfly/pkgs/container/dayfly)
+[![License](https://img.shields.io/github/license/suorcd/dayfly)](LICENSE)
+
+dayfly is a self-hosted paste and file store for LLM agents. It is one
+Rust binary with S3 or Garage storage, no database, MCP over stdio or
+HTTP, a curl API, and a server-rendered web UI.
+
+A public demo runs at [https://dayfly.suorcd.us](https://dayfly.suorcd.us).
+
+## Contents
+
+- [Quickstart](#quickstart)
+- [MCP client configuration](#mcp-client-configuration)
+- [Web UI](#web-ui)
+- [Why dayfly](#why-dayfly)
+- [What it is](#what-it-is)
+- [Garage first, expansion later](#garage-first-expansion-later)
+- [Access model — read this before deploying](#access-model--read-this-before-deploying)
+- [v1 scope](#v1-scope)
+- [Configuration](#configuration)
+- [Access logs and metrics](#access-logs-and-metrics)
+- [Running the MCP server](#running-the-mcp-server)
+- [Local development](#local-development)
+- [Running HTTP mode](#running-http-mode)
+- [MCP over HTTP](#mcp-over-http)
+- [Append and segmented storage](#append-and-segmented-storage)
+- [Word aliases](#word-aliases)
+- [Content-Type detection](#content-type-detection)
+- [Human frontend](#human-frontend)
+- [Testing](#testing)
+- [Deployment](#deployment)
+- [Manual cleanup](#manual-cleanup)
+- [Periodic cleanup](#periodic-cleanup)
+- [Lifecycle configuration](#lifecycle-configuration)
+- [Known limitations (v1)](#known-limitations-v1)
+- [Future work (not in v1)](#future-work-not-in-v1)
+
+## Quickstart
+
+### Docker Compose
+
+Compose starts Garage and dayfly. Copy the example env files and fill
+in the secrets. The [Docker and Compose](#docker-and-compose) section
+gives the details.
+
+```sh
+cp deploy/garage.env.example deploy/garage.env
+cp deploy/dayfly.env.example deploy/dayfly.env
+# Replace the example secrets in deploy/garage.env with openssl rand -hex 32 values.
+docker compose up -d
+docker compose exec garage /garage status
+docker compose exec garage /garage layout assign -z dc1 -c 10G <node-id>
+docker compose exec garage /garage layout apply --version 1
+docker compose exec garage /garage bucket create dayfly
+docker compose exec garage /garage key create dayfly-key
+docker compose exec garage /garage bucket allow --read --write dayfly --key dayfly-key
+# Put the key ID and secret in deploy/dayfly.env, then:
+docker compose up -d dayfly
+```
+
+Test the round trip:
+
+```sh
+printf 'hello\n' | curl --data-binary @- http://127.0.0.1:8080/upload
+```
+
+### Docker
+
+Use the published image with an existing S3 endpoint. The container
+binds `0.0.0.0:8080`, so set a bearer token or opt in to
+unauthenticated access in the env file. See the
+[Access model](#access-model--read-this-before-deploying).
+
+```sh
+docker run --rm -p 8080:8080 \
+  --env-file deploy/dayfly.env \
+  -e DAYFLY_HTTP_BIND=0.0.0.0:8080 \
+  ghcr.io/suorcd/dayfly:latest
+```
+
+### Nix
+
+Set the S3 variables in the environment, then start the server on a
+loopback address:
+
+```sh
+nix run github:suorcd/dayfly -- serve --bind 127.0.0.1:8080
+```
+
+## MCP client configuration
+
+Add one entry to the MCP client configuration. The entry uses
+credential files so the client configuration holds paths only. See
+[Running the MCP server](#running-the-mcp-server) for the file modes
+and the full tool list.
+
+```json
+{
+  "mcpServers": {
+    "dayfly": {
+      "command": "/path/to/dayfly",
+      "args": [],
+      "env": {
+        "S3_ENDPOINT": "https://garage.example.invalid:3900",
+        "S3_BUCKET": "dayfly",
+        "S3_REGION": "garage",
+        "S3_ACCESS_KEY_ID_FILE": "/home/you/.config/dayfly/access-key-id",
+        "S3_SECRET_ACCESS_KEY_FILE": "/home/you/.config/dayfly/secret-access-key"
+      }
+    }
+  }
+}
+```
+
+Replace `/path/to/dayfly` with the installed binary path. For the HTTP
+transport, use `/mcp`; see [MCP over HTTP](#mcp-over-http).
+
+## Web UI
+
+HTTP mode serves a server-rendered web UI with no client JavaScript
+framework or build step. It has a create form at `/`, the current
+pastes table at `/pastes`, and a paste view at `/view/<id>`.
+
+![dayfly web UI with the create form](docs/dayfly-ui.png)
+
+![The current pastes table](docs/dayfly-pastes.png)
+
+An agent round trip from the shell:
+
+```sh
+printf 'hello from an agent\n' | curl --data-binary @- http://127.0.0.1:8080/upload
+# Prints the paste URL.
+curl http://127.0.0.1:8080/v1/pastes/2026-12-24/AbC123...
+```
+
+## Why dayfly
+
+- **No database.** The service scans the S3 bucket for listing and
+  metadata. It runs with an object store and one binary.
+- **Private bucket.** The binary holds the only S3 credentials. Agents
+  never get S3 credentials or presigned URLs.
+- **Agent and human access.** Agents use MCP over stdio or HTTP.
+  Humans get a browser UI and a plain curl API.
+- **Exact read-time TTL.** The service checks `expires-at` on each read.
+  A bucket lifecycle rule is a day-rounded backstop. See
+  [Lifecycle configuration](#lifecycle-configuration).
+- **One binary.** Run it with Docker, Compose, Nix, or systemd. See
+  [Deployment](#deployment).
+
+Compared with a cloud paste service, dayfly stores objects in your own
+bucket. Compared with a generic pastebin, dayfly adds MCP tools, agent
+metadata, range reads, and segmented appends. Compared with a local MCP
+file server, dayfly gives agents and humans the same HTTP link.
+
+## What it is
+
+The binary has two modes that share one S3 core:
 
 - **MCP server over stdio** (default, no subcommand) — the primary
   interface for agents.
@@ -17,8 +173,6 @@ for each UTC date in the window, then HeadObject per key where metadata
 is needed. See "No database in v1" below.
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
-
-## What it is
 
 - One base S3 object per paste/file. Key layout:
   `pastes/<yyyy-mm-dd>/<random-id>`, where the random ID has at least
