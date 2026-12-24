@@ -277,6 +277,36 @@ pub fn describe(rule: &LifecycleRule) -> String {
     parts.join(", ")
 }
 
+/// Return the enabled rules that can delete a dayfly object before the
+/// maximum TTL.
+///
+/// A rule can do this when its status is `Enabled`, its prefix overlaps
+/// `pastes/` or `words/`, and its expiration is at or below
+/// `max_ttl_days`.
+pub fn short_expiration_rules(rules: &[LifecycleRule], max_ttl_days: u32) -> Vec<&LifecycleRule> {
+    rules
+        .iter()
+        .filter(|rule| {
+            rule.status() == &ExpirationStatus::Enabled
+                && rule
+                    .expiration()
+                    .and_then(|expiration| expiration.days())
+                    .is_some_and(|days| i64::from(days) <= i64::from(max_ttl_days))
+                && prefix_affects_dayfly(
+                    rule.filter()
+                        .and_then(|filter| filter.prefix())
+                        .unwrap_or(""),
+                )
+        })
+        .collect()
+}
+
+fn prefix_affects_dayfly(prefix: &str) -> bool {
+    ["pastes/", "words/"]
+        .iter()
+        .any(|dayfly| dayfly.starts_with(prefix) || prefix.starts_with(dayfly))
+}
+
 /// Build the S3 request body from a rule set.
 pub fn configuration(
     rules: Vec<LifecycleRule>,
@@ -421,6 +451,41 @@ mod tests {
             Document::parse(text).is_err(),
             "a date expiration is not supported"
         );
+    }
+
+    #[test]
+    fn short_expiration_rules_select_enabled_dayfly_rules_at_or_below_the_max_ttl() {
+        let disabled = LifecycleRule::builder()
+            .id("disabled")
+            .status(ExpirationStatus::Disabled)
+            .filter(
+                LifecycleRuleFilter::builder()
+                    .prefix("pastes/".to_string())
+                    .build(),
+            )
+            .expiration(LifecycleExpiration::builder().days(30).build())
+            .build()
+            .expect("test rule must build");
+        let unrelated = LifecycleRule::builder()
+            .id("unrelated")
+            .status(ExpirationStatus::Enabled)
+            .filter(
+                LifecycleRuleFilter::builder()
+                    .prefix("logs/".to_string())
+                    .build(),
+            )
+            .expiration(LifecycleExpiration::builder().days(10).build())
+            .build()
+            .expect("test rule must build");
+        let rules = vec![
+            rule("at-max", 3650),
+            rule("above-max", 3651),
+            disabled,
+            unrelated,
+        ];
+        let short = short_expiration_rules(&rules, 3650);
+        let ids: Vec<_> = short.iter().filter_map(|rule| rule.id()).collect();
+        assert_eq!(ids, vec!["at-max"]);
     }
 
     #[test]

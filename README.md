@@ -675,7 +675,8 @@ The registry has `dayfly_build_info`, `dayfly_http_requests_total`,
 `dayfly_http_request_bytes_total`, `dayfly_http_response_bytes_total`,
 `dayfly_paste_operations_total`, `dayfly_s3_requests_total`,
 `dayfly_rate_limited_total`, `dayfly_multipart_orphans_aborted_total`,
-`dayfly_cleanup_runs_total`, `dayfly_cleanup_pastes_deleted_total`,
+`dayfly_lifecycle_short_expiration_rules`, `dayfly_cleanup_runs_total`,
+`dayfly_cleanup_pastes_deleted_total`,
 `dayfly_cleanup_aliases_deleted_total`, `dayfly_cleanup_failures_total`,
 `dayfly_cleanup_last_success_timestamp_seconds`, and the process metrics.
 Labels use the route template, not a paste ID or a client address.
@@ -693,6 +694,13 @@ Unix time.
 label is `abort_multipart_upload`; the outcome label is `ok` or
 `error`. `dayfly_multipart_orphans_aborted_total` counts the stale
 uploads that the sweep aborts.
+
+`dayfly_lifecycle_short_expiration_rules` counts the enabled bucket
+lifecycle rules that can delete a `pastes/` or `words/` object at or
+below `DAYFLY_MAX_TTL_DAYS`. The value is set at startup and on each
+reload. A positive value means a client can request a TTL above the
+rule expiration and then get 404 before the stored expiry. Keep every
+rule expiration above `DAYFLY_MAX_TTL_DAYS`.
 
 ```yaml
 scrape_configs:
@@ -2003,6 +2011,13 @@ override, keep the rule longer than the longest TTL in use. Deletion is
 day-rounded and asynchronous, and it can run after the TTL. Objects are
 already unreadable through the API when `expires-at` passes, regardless
 of when the sweeper runs.
+
+At startup and on each reload, dayfly compares the bucket rules with
+`DAYFLY_MAX_TTL_DAYS`. It writes one warning for each enabled rule that
+can delete an object before the maximum TTL. The
+`dayfly_lifecycle_short_expiration_rules` metric counts those rules.
+This check finds a rule that a deployment changed outside dayfly or a
+rule that `--allow-short-expiration` applied.
 
 The example has a rule for `pastes/` and a rule for `words/`. Keep
 both when you write your own document. The `words/` rule lets the
