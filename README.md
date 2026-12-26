@@ -51,6 +51,7 @@ gives the details.
 cp deploy/garage.env.example deploy/garage.env
 cp deploy/dayfly.env.example deploy/dayfly.env
 # Replace the example secrets in deploy/garage.env with openssl rand -hex 32 values.
+# Replace the example bearer token in deploy/dayfly.env with openssl rand -hex 32.
 docker compose up -d
 docker compose exec garage /garage status
 docker compose exec garage /garage layout assign -z dc1 -c 10G <node-id>
@@ -62,10 +63,13 @@ docker compose exec garage /garage bucket allow --read --write dayfly --key dayf
 docker compose up -d dayfly
 ```
 
-Test the round trip:
+Test the round trip with the bearer token from `deploy/dayfly.env`:
 
 ```sh
-printf 'hello\n' | curl --data-binary @- http://127.0.0.1:8080/upload
+DAYFLY_TOKEN=$(sed -n 's/^DAYFLY_HTTP_BEARER_TOKEN=//p' deploy/dayfly.env)
+printf 'hello\n' | curl --data-binary @- \
+  -H "Authorization: Bearer $DAYFLY_TOKEN" \
+  http://127.0.0.1:8080/upload
 ```
 
 ### Docker
@@ -76,7 +80,7 @@ unauthenticated access in the env file. See the
 [Access model](#access-model--read-this-before-deploying).
 
 ```sh
-docker run --rm -p 8080:8080 \
+docker run --rm -p 127.0.0.1:8080:8080 \
   --env-file deploy/dayfly.env \
   -e DAYFLY_HTTP_BIND=0.0.0.0:8080 \
   ghcr.io/suorcd/dayfly:latest
@@ -2009,8 +2013,10 @@ support.
 Before the first start, create the bucket and the key. Copy
 `deploy/garage.env.example` to `deploy/garage.env` and generate
 each value with `openssl rand -hex 32`. Copy
-`deploy/dayfly.env.example` to `deploy/dayfly.env`. Then run the
-bootstrap:
+`deploy/dayfly.env.example` to `deploy/dayfly.env` and set
+`DAYFLY_HTTP_BEARER_TOKEN` to a long random value. Keep the Compose
+ports on `127.0.0.1` unless a reverse proxy fronts the service. Garage
+is reachable only on the Compose network. Then run the bootstrap:
 
 ```sh
 docker compose up -d
@@ -2029,15 +2035,19 @@ dayfly:
 docker compose up -d dayfly
 ```
 
-Test the round trip:
+Test the round trip with the bearer token from `deploy/dayfly.env`:
 
 ```sh
-printf 'hello\n' | curl --data-binary @- http://127.0.0.1:8080/upload
+DAYFLY_TOKEN=$(sed -n 's/^DAYFLY_HTTP_BEARER_TOKEN=//p' deploy/dayfly.env)
+printf 'hello\n' | curl --data-binary @- \
+  -H "Authorization: Bearer $DAYFLY_TOKEN" \
+  http://127.0.0.1:8080/upload
 ```
 
 `S3_REGION` in `deploy/dayfly.env` must match `s3_region` in
 `deploy/garage.toml` (`garage`). Garage rejects the signature when
-the regions differ. Never commit `deploy/dayfly.env` or
+the regions differ. `DAYFLY_HTTP_BEARER_TOKEN` is the token for HTTP
+clients, not the Garage key. Never commit `deploy/dayfly.env` or
 `deploy/garage.env`. Both files hold secrets.
 
 ### systemd

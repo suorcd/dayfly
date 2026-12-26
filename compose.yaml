@@ -10,8 +10,6 @@ services:
   garage:
     image: dxflrs/garage:v2.5.0
     restart: unless-stopped
-    ports:
-      - "3900:3900"
     env_file:
       - deploy/garage.env
     volumes:
@@ -28,7 +26,7 @@ services:
     depends_on:
       - garage
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     env_file:
       - deploy/dayfly.env
     environment:
