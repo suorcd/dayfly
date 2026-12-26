@@ -1871,6 +1871,29 @@ pub struct Store {
     /// Multipart uploads that this process is still driving. The stale
     /// sweep skips these, so a slow but live upload is not aborted.
     active_uploads: Arc<Mutex<HashSet<String>>>,
+    /// In-flight append segment reservations by canonical base key.
+    segment_reservations: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+/// Releases one in-flight segment reservation when the append ends.
+struct SegmentReservation {
+    reservations: Arc<Mutex<HashMap<String, usize>>>,
+    key: String,
+}
+
+impl Drop for SegmentReservation {
+    fn drop(&mut self) {
+        let mut reservations = self
+            .reservations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = reservations.get_mut(&self.key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                reservations.remove(&self.key);
+            }
+        }
+    }
 }
 
 /// A shared handle to the current [`Store`].
@@ -2157,6 +2180,7 @@ impl Store {
             alias_candidates: None,
             metrics,
             active_uploads: Arc::new(Mutex::new(HashSet::new())),
+            segment_reservations: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -2171,6 +2195,34 @@ impl Store {
     /// abort an upload that the old store is still driving.
     pub(crate) fn adopt_active_uploads(&mut self, other: &Store) {
         self.active_uploads = Arc::clone(&other.active_uploads);
+        self.segment_reservations = Arc::clone(&other.segment_reservations);
+    }
+
+    /// Reserve one segment slot for an in-flight append.
+    ///
+    /// Returns a guard that releases the slot on drop, or `None` when
+    /// the existing segment count plus the pending appends reaches the
+    /// limit. This bounds concurrent appends in one process. A second
+    /// process can still overshoot; the read headroom and the delete
+    /// path cover that case.
+    fn reserve_segment_slot(
+        &self,
+        base_key: &str,
+        existing_segments: usize,
+    ) -> Option<SegmentReservation> {
+        let mut reservations = self
+            .segment_reservations
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pending = reservations.get(base_key).copied().unwrap_or(0);
+        if existing_segments.saturating_add(pending) >= MAX_SEGMENTS_PER_PASTE {
+            return None;
+        }
+        *reservations.entry(base_key.to_string()).or_default() += 1;
+        Some(SegmentReservation {
+            reservations: Arc::clone(&self.segment_reservations),
+            key: base_key.to_string(),
+        })
     }
 
     /// The bucket lifecycle rules, or an empty set when none is set.
@@ -2922,7 +2974,7 @@ impl Store {
     /// during the delete. An append that is still in flight removes its
     /// own segment when it sees that the base is gone.
     async fn delete_base_and_segments(&self, base_key: &str) -> Result<(), StoreError> {
-        let segments = match self.list_segment_entries(base_key).await {
+        let segments = match self.list_segment_keys_for_delete(base_key).await {
             Ok(segments) => segments,
             Err(error) => {
                 tracing::warn!(
@@ -2942,7 +2994,7 @@ impl Store {
             return Err(partial_update_error("base delete", base_key, error));
         }
         let mut first_error = None;
-        for (key, _) in segments {
+        for key in segments {
             if let Err(error) = self.delete_object_key(&key).await {
                 tracing::warn!(
                     key = %log_paste_id(&key, self.config.log_raw_paste_ids),
@@ -2953,7 +3005,7 @@ impl Store {
             }
         }
         for _ in 0..DELETE_SEGMENT_PASSES {
-            let remaining = match self.list_segment_entries(base_key).await {
+            let remaining = match self.list_segment_keys_for_delete(base_key).await {
                 Ok(remaining) => remaining,
                 Err(error) => {
                     tracing::warn!(
@@ -2972,7 +3024,7 @@ impl Store {
             if remaining.is_empty() {
                 break;
             }
-            for (key, _) in remaining {
+            for key in remaining {
                 if let Err(error) = self.delete_object_key(&key).await {
                     tracing::warn!(
                         key = %log_paste_id(&key, self.config.log_raw_paste_ids),
@@ -3735,6 +3787,41 @@ impl Store {
         })
     }
 
+    /// List every segment key for a delete, across all pages.
+    ///
+    /// Delete does not use the read limit. A paste above the normal
+    /// segment limit must still be removable.
+    async fn list_segment_keys_for_delete(
+        &self,
+        base_key: &str,
+    ) -> Result<Vec<String>, StoreError> {
+        let prefix = segment_prefix(base_key);
+        let mut keys = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut req = self
+                .client
+                .list_objects_v2()
+                .bucket(&self.bucket)
+                .prefix(&prefix)
+                .max_keys(1000);
+            if let Some(t) = token.take() {
+                req = req.continuation_token(t);
+            }
+            let out = s3_call!(self.metrics, "list_objects_v2", req.send())
+                .map_err(|e| map_sdk_error(e, base_key, self.config.log_raw_paste_ids))?;
+            for obj in out.contents() {
+                if let Some(key) = obj.key() {
+                    keys.push(key.to_string());
+                }
+            }
+            match out.next_continuation_token() {
+                Some(t) if out.is_truncated().unwrap_or(false) => token = Some(t.to_string()),
+                _ => return Ok(keys),
+            }
+        }
+    }
+
     /// Build the base-plus-segments plan for a known base key and size.
     async fn load_plan(&self, base_key: &str, base_size: u64) -> Result<SegmentPlan, StoreError> {
         let entries = self.list_segment_entries(base_key).await?;
@@ -3783,6 +3870,11 @@ impl Store {
                 limit: MAX_SEGMENTS_PER_PASTE,
             });
         }
+        let _reservation = self
+            .reserve_segment_slot(&meta.key, meta.segments.len())
+            .ok_or(StoreError::TooManySegments {
+                limit: MAX_SEGMENTS_PER_PASTE,
+            })?;
         let previous_segments = meta.segments.len();
         let now = Utc::now();
         let mut expires_at = meta.expires_at;

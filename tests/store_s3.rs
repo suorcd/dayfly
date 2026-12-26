@@ -6304,3 +6304,92 @@ async fn cleanup_keeps_orphan_segments_when_the_base_head_fails() {
         "a transient base head error must keep the segment"
     );
 }
+
+#[tokio::test]
+async fn a_paste_above_the_read_limit_can_be_deleted() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let base_key = "pastes/2026-10-28/overlimit";
+    let meta = future_metadata(1);
+    fake.seed(base_key, b"x", "text/plain", &common::metadata_refs(&meta));
+    let over_limit = MAX_SEGMENTS_PER_PASTE + 65;
+    for index in 0..over_limit {
+        let key = segment_key(base_key, index as u64, &format!("seg{index:09}"));
+        fake.seed(&key, b"a", "text/plain", &[]);
+    }
+
+    let error = store
+        .head_metadata("2026-10-28/overlimit")
+        .await
+        .expect_err("a paste above the read limit must fail the read");
+    assert!(
+        matches!(error, StoreError::TooManySegments { .. }),
+        "got {error:?}"
+    );
+    store
+        .delete("2026-10-28/overlimit")
+        .await
+        .expect("a paste above the read limit must still delete");
+    assert!(fake.object(base_key).is_none());
+    assert!(
+        fake.keys().iter().all(|key| !key.starts_with(base_key)),
+        "the delete must remove every segment"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_appends_do_not_overshoot_the_segment_limit() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let base_key = "pastes/2026-10-28/nearlyfull";
+    let meta = future_metadata(1);
+    fake.seed(base_key, b"x", "text/plain", &common::metadata_refs(&meta));
+    for index in 0..MAX_SEGMENTS_PER_PASTE - 1 {
+        let key = segment_key(base_key, index as u64, &format!("seg{index:09}"));
+        fake.seed(&key, b"a", "text/plain", &[]);
+    }
+
+    fake.hold(Gate::PutObject);
+    let first_store = store.clone();
+    let first = tokio::spawn(async move {
+        first_store
+            .append_text("2026-10-28/nearlyfull", b"first")
+            .await
+    });
+    fake.wait_until_blocked(Gate::PutObject).await;
+
+    let second_store = store.clone();
+    let mut second = tokio::spawn(async move {
+        second_store
+            .append_text("2026-10-28/nearlyfull", b"second")
+            .await
+    });
+    let second_result = tokio::select! {
+        result = &mut second => Some(result.expect("the second append must not panic")),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => None,
+    };
+    fake.release();
+    first
+        .await
+        .expect("the first append must not panic")
+        .expect("the first append must succeed");
+    let second_result = match second_result {
+        Some(result) => result,
+        None => second.await.expect("the second append must not panic"),
+    };
+    assert!(
+        matches!(second_result, Err(StoreError::TooManySegments { .. })),
+        "the second append must not exceed the limit: {second_result:?}"
+    );
+    let metadata = store
+        .head_metadata("2026-10-28/nearlyfull")
+        .await
+        .expect("the paste must stay readable");
+    assert_eq!(metadata.segments.len(), MAX_SEGMENTS_PER_PASTE);
+    let segments = fake
+        .keys()
+        .into_iter()
+        .filter(|key| key.starts_with(&format!("{base_key}/")))
+        .count();
+    assert_eq!(segments, MAX_SEGMENTS_PER_PASTE);
+}

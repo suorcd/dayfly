@@ -1490,8 +1490,12 @@ Limits:
   of its type cap and the total cap. The base object and every segment
   count toward the cap.
 - **A paste holds at most 4,096 appended segments.** An append at the
-  limit fails and writes no object. A metadata read, download, list, or
-  delete fails when the bucket holds more segments than the limit.
+  limit fails and writes no object. In one process, the append path
+  reserves a segment slot before the write, so concurrent appends cannot
+  pass the limit. A second process can still overshoot by one segment
+  per racing writer. Read paths tolerate 64 extra segments. A metadata
+  read, download, or list fails when the bucket holds more than 4,160
+  segments. Delete removes every segment, even above the read limit.
 - **A transient alias check keeps the new object.** The store deletes
   the new object only when the alias points at another paste or the
   alias is gone. An S3 error after the upload returns an error and
