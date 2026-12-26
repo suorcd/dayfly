@@ -99,7 +99,7 @@ pub struct Config {
     /// `store_text` tool, the human text form, and HTTP uploads with no
     /// filename. For an HTTP upload, a filename selects
     /// [`Self::max_file_bytes`] instead. [`Self::max_paste_bytes`] also
-    /// limits a new paste, so the lower value wins. Default: 10 MiB.
+    /// limits a new paste, so the lower value wins. Default: 100 MiB.
     pub max_text_bytes: u64,
     /// Maximum size, in bytes, for a file paste. [`Self::max_paste_bytes`]
     /// also limits a new paste, so the lower value wins. Default: 1 GiB.

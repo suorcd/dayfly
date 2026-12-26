@@ -4,8 +4,11 @@
 //!
 //! * One base S3 object per paste/file, plus one segment object per
 //!   append. No metadata sidecar, no database in v1.
-//! * The binary is the only S3 credential holder. Agents never get S3
-//!   credentials and no presigned URL is ever issued in v1.
+//! * The binary is the only S3 credential holder for remote access.
+//!   The HTTP API never returns S3 credentials and no presigned URL is
+//!   ever issued in v1. A stdio process reads its credentials from the
+//!   local environment or files, across the OS user or container
+//!   boundary.
 //! * A store creates a *new* random ID. An append adds a segment under the
 //!   existing ID and never rewrites the base object. Conditional writes
 //!   (`If-None-Match`) are deliberately NOT relied on: some S3-compatible

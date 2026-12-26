@@ -6,7 +6,9 @@ network or localhost. A public instance needs the changes below.
 
 ## Security model
 
-- The binary holds the only S3 credentials. The bucket stays private.
+- The binary holds the S3 credentials. The bucket stays private. The
+  HTTP API never returns S3 credentials. A stdio process reads the
+  credentials from its local environment or files.
 - One shared bearer token protects writes. The instance has no accounts.
 - A paste token is a delete, expiry, and append credential for one paste.
   It is not an ownership model.
