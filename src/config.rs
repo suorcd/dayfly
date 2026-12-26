@@ -1453,9 +1453,7 @@ fn is_bind_host_port(value: &str) -> bool {
         (host, port)
     };
     let _ = host;
-    !port.is_empty()
-        && port.chars().all(|c| c.is_ascii_digit())
-        && port.parse::<u16>().is_ok()
+    !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok()
 }
 
 /// Return true when the bind address accepts connections from this host only.

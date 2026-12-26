@@ -191,6 +191,29 @@ fn clean_without_rust_cache_flag_keeps_cargo_caches() {
 }
 
 #[test]
+fn clean_keeps_an_inherited_cargo_target_outside_the_root() {
+    let root = TempRoot::new("external-target-root");
+    let external = TempRoot::new("external-target-dir");
+    root.write("flake.nix", "{}");
+    external.mkdir("debug");
+    external.write("debug/artifact", "data");
+
+    let output = Command::new("bash")
+        .arg(script())
+        .arg("--root")
+        .arg(root.path())
+        .env("CARGO_TARGET_DIR", external.path())
+        .output()
+        .expect("run scripts/clean.sh");
+    assert_success(&output);
+
+    assert!(
+        exists(external.path()),
+        "an inherited CARGO_TARGET_DIR outside --root must not be removed"
+    );
+}
+
+#[test]
 fn clean_refuses_a_directory_without_a_flake() {
     let root = TempRoot::new("no-flake");
     root.mkdir("target");

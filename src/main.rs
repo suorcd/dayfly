@@ -410,14 +410,18 @@ impl ShutdownSignals {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{signal, SignalKind};
-            let interrupt = signal(SignalKind::interrupt()).map(Some).unwrap_or_else(|error| {
-                tracing::warn!("cannot listen for SIGINT: {error}");
-                None
-            });
-            let terminate = signal(SignalKind::terminate()).map(Some).unwrap_or_else(|error| {
-                tracing::warn!("cannot listen for SIGTERM: {error}");
-                None
-            });
+            let interrupt = signal(SignalKind::interrupt())
+                .map(Some)
+                .unwrap_or_else(|error| {
+                    tracing::warn!("cannot listen for SIGINT: {error}");
+                    None
+                });
+            let terminate = signal(SignalKind::terminate())
+                .map(Some)
+                .unwrap_or_else(|error| {
+                    tracing::warn!("cannot listen for SIGTERM: {error}");
+                    None
+                });
             Self {
                 interrupt,
                 terminate,

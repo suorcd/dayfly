@@ -478,7 +478,10 @@ async fn a_reload_shares_the_alias_claim_lock_across_snapshots() {
     });
     fake.wait_until_blocked(Gate::HeadObject).await;
     assert_eq!(
-        fake.requests().iter().filter(|r| r.method == "HEAD").count(),
+        fake.requests()
+            .iter()
+            .filter(|r| r.method == "HEAD")
+            .count(),
         1,
         "the old store must hold the alias lock at its alias probe"
     );
@@ -498,17 +501,17 @@ async fn a_reload_shares_the_alias_claim_lock_across_snapshots() {
     });
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(
-        fake.requests().iter().filter(|r| r.method == "HEAD").count(),
+        fake.requests()
+            .iter()
+            .filter(|r| r.method == "HEAD")
+            .count(),
         1,
         "a request on the new snapshot must wait for the old snapshot's alias claim"
     );
 
     fake.release();
     assert!(
-        first
-            .await
-            .expect("the first task must finish")
-            .is_ok(),
+        first.await.expect("the first task must finish").is_ok(),
         "the first upload must complete"
     );
     let _ = second.await.expect("the second task must finish");

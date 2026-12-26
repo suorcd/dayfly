@@ -1040,7 +1040,10 @@ async fn read_text_field(
     let mut guards = Vec::new();
     loop {
         let chunk = if timeout_seconds == 0 {
-            field.chunk().await.map_err(|e| MultipartFieldError::Malformed(e.to_string()))?
+            field
+                .chunk()
+                .await
+                .map_err(|e| MultipartFieldError::Malformed(e.to_string()))?
         } else {
             match tokio::time::timeout(Duration::from_secs(timeout_seconds), field.chunk()).await {
                 Ok(result) => result.map_err(|e| MultipartFieldError::Malformed(e.to_string()))?,
@@ -2220,7 +2223,10 @@ pub fn ui_router(state: AppState) -> Router<AppState> {
     // router rebuild. The decoded text still goes through the exact cap.
     let text_routes = Router::new()
         .route("/ui/text", post(text_submit_handler))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), text_body_limit));
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            text_body_limit,
+        ));
     let delete_routes = Router::new()
         .route("/ui/delete", post(delete_submit_handler))
         .layer(axum::middleware::from_fn_with_state(
@@ -2240,11 +2246,7 @@ pub fn ui_router(state: AppState) -> Router<AppState> {
 }
 
 /// Check bearer auth and origin before a URL-encoded form parses its body.
-async fn ui_form_guard(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
+async fn ui_form_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let store = state.store();
     let headers = request.headers().clone();
     if let Err(resp) = check_auth(&store, &headers) {

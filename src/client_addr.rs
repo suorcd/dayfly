@@ -250,7 +250,10 @@ mod tests {
     fn cidr_and_resolver_match_ipv4_mapped_ipv6() {
         let range: Cidr = "10.0.0.0/8".parse().unwrap();
         let mapped: IpAddr = "::ffff:10.0.0.5".parse().unwrap();
-        assert!(range.contains(mapped), "an IPv4-mapped peer must match the IPv4 block");
+        assert!(
+            range.contains(mapped),
+            "an IPv4-mapped peer must match the IPv4 block"
+        );
 
         let headers = headers("203.0.113.9");
         let resolved = resolve(
