@@ -885,6 +885,9 @@ pub struct TextSlice {
     pub total_bytes: u64,
     pub returned_bytes: u64,
     pub truncated: bool,
+    /// Byte offset of the first returned byte when a tail request was
+    /// capped to [`MAX_FETCH_TEXT_BYTES`].
+    pub offset: Option<u64>,
 }
 
 /// Options for one text search.
@@ -4267,6 +4270,7 @@ impl Store {
                 total_bytes: meta.size,
                 returned_bytes: 0,
                 truncated: false,
+                offset: None,
             });
         };
         let bytes = self
@@ -4279,6 +4283,7 @@ impl Store {
             total_bytes: meta.size,
             returned_bytes: returned,
             truncated: offset + returned < meta.size,
+            offset: None,
         })
     }
 
@@ -4392,6 +4397,11 @@ impl Store {
     }
 
     /// Read the last `tail_bytes` of a paste.
+    ///
+    /// The returned slice ends at the paste end and is capped to
+    /// [`MAX_FETCH_TEXT_BYTES`]. When the cap drops bytes from the
+    /// requested tail, `truncated` is true and `offset` is the byte
+    /// offset of the first returned byte.
     pub async fn fetch_text_tail(
         &self,
         id: &str,
@@ -4399,8 +4409,17 @@ impl Store {
     ) -> Result<TextSlice, StoreError> {
         let meta = self.head_metadata(id).await?;
         Self::check_not_expired(&meta)?;
-        let start = meta.size.saturating_sub(tail_bytes);
-        self.fetch_text(id, start, Some(tail_bytes)).await
+        let requested_start = meta.size.saturating_sub(tail_bytes);
+        let start = meta
+            .size
+            .saturating_sub(tail_bytes.min(MAX_FETCH_TEXT_BYTES));
+        let capped = start > requested_start;
+        let mut slice = self
+            .fetch_text(id, start, Some(tail_bytes.min(MAX_FETCH_TEXT_BYTES)))
+            .await?;
+        slice.truncated = capped;
+        slice.offset = capped.then_some(start);
+        Ok(slice)
     }
 
     /// Read a 1-based inclusive line range from a paste.

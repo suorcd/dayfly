@@ -2988,6 +2988,60 @@ async fn fetch_text_tail_and_line_range_return_the_requested_slice() {
 }
 
 #[tokio::test]
+async fn fetch_text_tail_below_equal_and_above_cap_return_the_paste_end() {
+    let fake = FakeS3::start().await;
+    let payload_len = MAX_FETCH_TEXT_BYTES as usize + 4096;
+    let mut payload = vec![b'a'; payload_len];
+    payload[..4096].fill(b'b');
+    let marker = b"TAIL-END-MARKER";
+    payload[payload_len - marker.len()..].copy_from_slice(marker);
+    let store = fake
+        .store_with_caps(MAX_FETCH_TEXT_BYTES * 2, 1024 * 1024)
+        .await;
+    let stored = store
+        .store_text(&payload, None, Some("text/plain"), None)
+        .await
+        .expect("the large text paste must store");
+
+    let below = store
+        .fetch_text_tail(&stored.id, 5)
+        .await
+        .expect("a tail below the cap must read");
+    assert_eq!(below.text, "ARKER");
+    assert_eq!(below.returned_bytes, 5);
+    assert!(!below.truncated);
+
+    let equal = store
+        .fetch_text_tail(&stored.id, MAX_FETCH_TEXT_BYTES)
+        .await
+        .expect("a tail at the cap must read");
+    assert_eq!(equal.returned_bytes, MAX_FETCH_TEXT_BYTES);
+    assert_eq!(equal.text.len() as u64, MAX_FETCH_TEXT_BYTES);
+    assert!(equal.text.ends_with("TAIL-END-MARKER"));
+    assert!(equal.text.starts_with('a'));
+    assert!(!equal.truncated);
+
+    let above = store
+        .fetch_text_tail(&stored.id, MAX_FETCH_TEXT_BYTES + 2048)
+        .await
+        .expect("a tail above the cap must read");
+    assert_eq!(above.returned_bytes, MAX_FETCH_TEXT_BYTES);
+    assert_eq!(above.text.len() as u64, MAX_FETCH_TEXT_BYTES);
+    assert!(
+        above.text.ends_with("TAIL-END-MARKER"),
+        "a tail above the cap must end at the paste end"
+    );
+    assert!(
+        above.text.starts_with('a'),
+        "a tail above the cap must start at the last 8 MiB"
+    );
+    assert!(
+        above.truncated,
+        "a tail above the cap must report missing earlier bytes"
+    );
+}
+
+#[tokio::test]
 async fn store_text_round_trips_title_and_normalized_tags() {
     let fake = FakeS3::start().await;
     let store = fake.store().await;
