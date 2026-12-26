@@ -5996,3 +5996,67 @@ async fn force_path_style_true_keeps_the_bucket_in_the_path() {
         "path style must not use a bucket subdomain: {host}"
     );
 }
+
+#[tokio::test]
+async fn list_page_reports_scan_cap_with_resumable_cursor() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let valid = future_metadata(1);
+    for base in ["base-a", "base-b", "base-c", "base-d"] {
+        fake.seed(
+            &format!("pastes/{today}/{base}"),
+            b"x",
+            "text/plain",
+            &common::metadata_refs(&valid),
+        );
+    }
+    // Three base keys carry enough segment keys to make the scan stop at
+    // LIST_SCAN_MAX_PAGES. The fourth base key sits after the cap.
+    for (base, count) in [("base-a", 4160usize), ("base-b", 4160), ("base-c", 1678)] {
+        let base_key = format!("pastes/{today}/{base}");
+        for index in 0..count {
+            let suffix = format!("s{index}");
+            fake.seed(
+                &segment_key(&base_key, index as u64, &suffix),
+                b"x",
+                "application/octet-stream",
+                &[],
+            );
+        }
+    }
+
+    let first = store
+        .list_window_page(Some(&today), Some(&today), 1000, None)
+        .await
+        .expect("the first page must succeed");
+    let first_ids: Vec<&str> = first.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(
+        first_ids,
+        vec![
+            format!("{today}/base-a"),
+            format!("{today}/base-b"),
+            format!("{today}/base-c"),
+        ]
+    );
+    assert!(
+        first.truncated,
+        "a scan cap must report truncated even below the item limit"
+    );
+    let next = first.next.clone().expect("a capped scan needs a cursor");
+    assert_eq!(next.date, today);
+    assert!(
+        next.start_after.starts_with(&format!("pastes/{today}/")),
+        "the cursor must name the last scanned key: {}",
+        next.start_after
+    );
+
+    let second = store
+        .list_window_page(Some(&today), Some(&today), 1000, Some(&next))
+        .await
+        .expect("the second page must succeed");
+    let second_ids: Vec<&str> = second.items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(second_ids, vec![format!("{today}/base-d")]);
+    assert!(!second.truncated);
+    assert!(second.next.is_none());
+}

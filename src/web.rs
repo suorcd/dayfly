@@ -54,13 +54,13 @@ use serde::Deserialize;
 use crate::client_addr::ClientAddr;
 use crate::config::{parse_bool_flag, Config, LISTING_DISABLED_MESSAGE};
 use crate::http::{
-    check_auth, check_list_access, check_paste_control, check_read_auth, peer_is_trusted,
-    public_base, read_metadata_field, split_tags, status_for, AppState, ListAccessError,
-    MultipartFieldError, MULTIPART_METADATA_MAX_BYTES,
+    check_auth, check_list_access, check_paste_control, check_read_auth, parse_list_cursor,
+    peer_is_trusted, public_base, read_metadata_field, split_tags, status_for, AppState,
+    ListAccessError, MultipartFieldError, MULTIPART_METADATA_MAX_BYTES,
 };
 use crate::store::{
-    default_list_window, parse_list_window_request, ListWindowRequest, PasteFields, PasteSummary,
-    Store, StoreError, StoredPaste, Ttl,
+    default_list_window, parse_list_window_request, ListCursor, ListPage, ListWindowRequest,
+    PasteFields, PasteSummary, Store, StoreError, StoredPaste, Ttl,
 };
 use crate::syntax;
 
@@ -1556,19 +1556,44 @@ async fn list_handler(
         }
         _ => (start.clone(), end.clone()),
     };
-    let items = match &request {
-        ListWindowRequest::Date(date) => store.list_recent(Some(date), 1000).await,
-        ListWindowRequest::Range { start, end } => {
-            store.list_window(Some(start), Some(end), 1000).await
-        }
-        ListWindowRequest::RangeFrom { start } => store.list_window(Some(start), None, 1000).await,
-        ListWindowRequest::RangeTo { end } => store.list_window(None, Some(end), 1000).await,
-        ListWindowRequest::Default => store.list_window(None, None, 1000).await,
-    };
-    let mut items = match items {
-        Ok(items) => items,
+    let cursor = match parse_list_cursor(&query) {
+        Ok(cursor) => cursor,
         Err(e) => return error_page(&footer, e),
     };
+    let page_result = match &request {
+        ListWindowRequest::Date(date) => {
+            store
+                .list_recent_page(Some(date), 1000, cursor.as_ref())
+                .await
+        }
+        ListWindowRequest::Range { start, end } => {
+            store
+                .list_window_page(Some(start), Some(end), 1000, cursor.as_ref())
+                .await
+        }
+        ListWindowRequest::RangeFrom { start } => {
+            store
+                .list_window_page(Some(start), None, 1000, cursor.as_ref())
+                .await
+        }
+        ListWindowRequest::RangeTo { end } => {
+            store
+                .list_window_page(None, Some(end), 1000, cursor.as_ref())
+                .await
+        }
+        ListWindowRequest::Default => {
+            store
+                .list_window_page(None, None, 1000, cursor.as_ref())
+                .await
+        }
+    };
+    let list_page: ListPage = match page_result {
+        Ok(page) => page,
+        Err(e) => return error_page(&footer, e),
+    };
+    let truncated = list_page.truncated;
+    let next_cursor: Option<ListCursor> = list_page.next;
+    let mut items = list_page.items;
     let q_lower = q.trim().to_lowercase();
     let tag_lower = tag.trim().to_lowercase();
     if !q_lower.is_empty() || !tag_lower.is_empty() {
@@ -1616,6 +1641,35 @@ async fn list_handler(
     let filters = filters.join("&");
     let size_header = sort_header("Size", PasteSort::Size, sort, order, &filters);
     let created_header = sort_header("Created", PasteSort::Created, sort, order, &filters);
+
+    let mut next_query = Vec::new();
+    if !filters.is_empty() {
+        next_query.push(filters.clone());
+    }
+    next_query.push(format!("sort={}&order={}", sort.as_str(), order.as_str()));
+    if let Some(cursor) = &next_cursor {
+        next_query.push(format!(
+            "after_date={}&after_key={}",
+            utf8_percent_encode(&cursor.date, NON_ALPHANUMERIC),
+            utf8_percent_encode(&cursor.start_after, NON_ALPHANUMERIC)
+        ));
+    }
+    let pagination = if truncated {
+        let link = next_cursor
+            .as_ref()
+            .map(|_| {
+                format!(
+                    " <a class=\"button\" href=\"/pastes?{}\">Next page</a>",
+                    html_escape(&next_query.join("&"))
+                )
+            })
+            .unwrap_or_default();
+        format!(
+            "<p class=\"muted pagination\">More pastes exist beyond this page.{link}</p>"
+        )
+    } else {
+        String::new()
+    };
 
     let mut rows = String::new();
     let show_words = store.config.show_words;
@@ -1676,7 +1730,7 @@ async fn list_handler(
         false,
         &format!(
             r#"<div class="list-panel"><form method="get" action="/pastes"><p><label>Start <input type="date" name="start" value="{}"></label> <label>End <input type="date" name="end" value="{}"></label> <label>Search <input type="search" name="q" value="{}"></label> <label>Tag <input type="text" name="tag" value="{}"></label> <button type="submit">Show range</button> <span class="hint" title="Dates are UTC. With no dates, the page shows the last {default_days} days, ending today in UTC. Set DAYFLY_LIST_DEFAULT_DAYS to change that. A blank start shows pastes up to the end. A blank end shows pastes from the start. Built from a direct bucket scan (ListObjectsV2 for each date prefix, plus HeadObject per paste). No database. Listing is O(n) in objects scanned and gets slower as the bucket grows — that slowdown is the trigger for adding a database later.">i</span></p></form>
-{token_note}<div class="table-wrap"><table><colgroup><col class="col-link"><col class="col-title"><col class="col-filename"><col class="col-content-type"><col class="col-size"><col class="col-created"><col class="col-ttl"><col class="col-action"></colgroup><thead><tr><th>{link_header}</th><th>Title</th><th>Filename</th><th>Content-Type</th><th>{size_header}</th><th>{created_header}</th><th class="ttl-header" title="days">TTL</th><th>Action</th></tr></thead><tbody>{}</tbody></table></div></div>"#,
+{token_note}<div class="table-wrap"><table><colgroup><col class="col-link"><col class="col-title"><col class="col-filename"><col class="col-content-type"><col class="col-size"><col class="col-created"><col class="col-ttl"><col class="col-action"></colgroup><thead><tr><th>{link_header}</th><th>Title</th><th>Filename</th><th>Content-Type</th><th>{size_header}</th><th>{created_header}</th><th class="ttl-header" title="days">TTL</th><th>Action</th></tr></thead><tbody>{}</tbody></table></div>{pagination}</div>"#,
             html_escape(&start_value),
             html_escape(&end_value),
             html_escape(&q),

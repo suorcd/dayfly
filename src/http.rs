@@ -1293,7 +1293,9 @@ pub(crate) fn split_tags(value: &str) -> Vec<String> {
 ///
 /// The two parts are supplied together. One part alone is a client error,
 /// because the server cannot choose the missing half.
-fn parse_list_cursor(query: &HashMap<String, String>) -> Result<Option<ListCursor>, StoreError> {
+pub(crate) fn parse_list_cursor(
+    query: &HashMap<String, String>,
+) -> Result<Option<ListCursor>, StoreError> {
     match (query.get("after_date"), query.get("after_key")) {
         (None, None) => Ok(None),
         (Some(date), Some(start_after)) => Ok(Some(ListCursor {
