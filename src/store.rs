@@ -963,7 +963,11 @@ pub(crate) fn is_text_content_type(content_type: &str) -> bool {
     main.starts_with("text/")
         || matches!(
             main,
-            "application/json" | "application/xml" | "application/javascript" | "image/svg+xml"
+            "application/json"
+                | "application/xml"
+                | "application/xhtml+xml"
+                | "application/javascript"
+                | "image/svg+xml"
         )
 }
 

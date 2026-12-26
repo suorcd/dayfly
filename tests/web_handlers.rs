@@ -10,7 +10,7 @@ use axum::http::{header, StatusCode};
 use chrono::{Duration, Utc};
 use common::FakeS3;
 use dayfly::config::{Favicon, TextAsset};
-use dayfly::http::MULTIPART_METADATA_MAX_BYTES;
+use dayfly::http::{app_router, AppState, MULTIPART_METADATA_MAX_BYTES};
 use dayfly::store::Store;
 
 const TEST_HOST: &str = "localhost";
@@ -2025,6 +2025,63 @@ async fn view_page_numbers_lines_without_changing_the_text() {
     assert!(
         !page.contains("class=\"numbered\""),
         "a paste over the line cap must render unnumbered"
+    );
+}
+
+#[tokio::test]
+async fn ui_fallback_and_method_pages_carry_security_headers() {
+    let fake = FakeS3::start().await;
+    let app = app_router(AppState::new(fake.store().await));
+
+    for (method, path, expected) in [
+        ("GET", "/missing-ui-page", StatusCode::NOT_FOUND),
+        ("POST", "/", StatusCode::METHOD_NOT_ALLOWED),
+    ] {
+        let request = common::request(method, path, &[], Vec::new());
+        let (status, headers, _) = common::send(&app, request).await;
+        assert_eq!(status, expected, "{method} {path}");
+        assert_eq!(
+            headers
+                .get("content-security-policy")
+                .and_then(|value| value.to_str().ok()),
+            Some("frame-ancestors 'none'"),
+            "{method} {path}"
+        );
+        assert_eq!(
+            headers
+                .get("x-frame-options")
+                .and_then(|value| value.to_str().ok()),
+            Some("DENY"),
+            "{method} {path}"
+        );
+        assert_eq!(
+            headers
+                .get("x-content-type-options")
+                .and_then(|value| value.to_str().ok()),
+            Some("nosniff"),
+            "{method} {path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn xhtml_view_previews_escaped_source() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = "<html xmlns=\"http://www.w3.org/1999/xhtml\">hello</html>";
+    let stored = store
+        .store_text(text.as_bytes(), Some("page.xhtml"), Some("application/xhtml+xml"), None)
+        .await
+        .expect("xhtml must store");
+    let app = common::app(store);
+
+    let request = common::request("GET", &format!("/view/{}", stored.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+    assert!(
+        page.contains("&lt;html xmlns="),
+        "the xhtml source must be shown escaped in a pre: {page}"
     );
 }
 
