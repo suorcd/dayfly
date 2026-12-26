@@ -577,3 +577,63 @@ async fn reload_keeps_cleanup_loop_settings_and_warns_that_they_need_a_restart()
     assert_eq!(state.store().config.cleanup_interval_seconds, 0);
     assert!(!state.store().config.cleanup_on_startup);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_uses_one_store_snapshot_for_auth_and_operation() {
+    let old_fake = FakeS3::start().await;
+    let mut old_config = old_fake.config();
+    old_config.paste_tokens = true;
+    let old_store = Store::from_config(old_config)
+        .await
+        .expect("the old store must build");
+    let stored = old_store
+        .store_text(b"old body", None, None, None)
+        .await
+        .expect("the old paste must store");
+    let token = stored
+        .paste_token
+        .clone()
+        .expect("the paste must have a token");
+    let id = stored.id.clone();
+    let key = stored.key.clone();
+    let state = AppState::new(old_store);
+    let app = app_router(state.clone());
+
+    let new_fake = FakeS3::start().await;
+    let mut new_config = new_fake.config();
+    new_config.paste_tokens = false;
+    let new_store = Store::from_config(new_config)
+        .await
+        .expect("the new store must build");
+    let future = (Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    new_fake.seed(
+        &key,
+        b"new body",
+        "text/plain",
+        &[("expires-at", future.as_str())],
+    );
+
+    old_fake.hold(Gate::HeadObject);
+    let request = Request::builder()
+        .method("DELETE")
+        .uri(format!("/v1/pastes/{id}"))
+        .header("x-paste-token", token)
+        .body(Body::empty())
+        .expect("request must build");
+    let app_clone = app.clone();
+    let handle = tokio::spawn(async move { common::send(&app_clone, request).await });
+    old_fake.wait_until_blocked(Gate::HeadObject).await;
+    state.replace_store(new_store);
+    old_fake.release();
+    let (status, _, _) = handle.await.expect("request task must finish");
+
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(
+        old_fake.object(&key).is_none(),
+        "the delete must run on the store that checked the token"
+    );
+    assert!(
+        new_fake.object(&key).is_some(),
+        "the delete must not use the swapped store"
+    );
+}
