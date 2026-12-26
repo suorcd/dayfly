@@ -433,7 +433,7 @@ async fn alias_collision_retries_until_a_new_phrase_is_chosen() {
 }
 
 #[tokio::test]
-async fn expired_alias_is_reused_and_resolves_to_the_new_paste() {
+async fn expired_alias_blocks_reuse_until_cleanup_deletes_it() {
     let fake = FakeS3::start().await;
     let candidate = "abacus-abdomen-zoology".to_string();
     let store = fake
@@ -442,8 +442,9 @@ async fn expired_alias_is_reused_and_resolves_to_the_new_paste() {
         .with_alias_candidates(vec![candidate.clone()]);
     let old_target = "pastes/2026-10-28/expiredalias";
     let old_expiry = (Utc::now() - Duration::days(1)).to_rfc3339();
+    let alias_key = format!("words/{candidate}");
     fake.seed(
-        &format!("words/{candidate}"),
+        &alias_key,
         old_target.as_bytes(),
         "text/plain",
         &[
@@ -453,14 +454,44 @@ async fn expired_alias_is_reused_and_resolves_to_the_new_paste() {
         ],
     );
 
+    let error = store
+        .store_text(b"new alias body", None, None, Some(Ttl::days(1)))
+        .await
+        .expect_err("an expired alias must stay taken until cleanup deletes it");
+    assert!(
+        matches!(error, StoreError::AliasUnavailable { attempts: 1 }),
+        "got {error:?}"
+    );
+    assert_eq!(
+        fake.object(&alias_key)
+            .expect("the expired alias must remain")
+            .body,
+        old_target.as_bytes(),
+        "a failed reuse must not overwrite the expired alias"
+    );
+    assert!(
+        fake.keys().iter().all(|key| !key.starts_with("pastes/")),
+        "a failed reuse must write no paste"
+    );
+
+    let report = store
+        .cleanup(CleanupOptions {
+            dry_run: false,
+            multipart_older_than: std::time::Duration::from_secs(3_600),
+        })
+        .await
+        .expect("cleanup must delete the expired alias");
+    assert_eq!(report.aliases_deleted, vec![alias_key.clone()]);
+    assert!(fake.object(&alias_key).is_none());
+
     let stored = store
         .store_text(b"new alias body", None, None, Some(Ttl::days(1)))
         .await
-        .expect("an expired alias must be free to reuse");
+        .expect("the alias must be free after cleanup deletes it");
     assert_eq!(stored.words.as_deref(), Some(candidate.as_str()));
 
     let alias = fake
-        .object(&format!("words/{candidate}"))
+        .object(&alias_key)
         .expect("the reused alias must exist");
     assert_eq!(
         alias.body,
@@ -480,6 +511,85 @@ async fn expired_alias_is_reused_and_resolves_to_the_new_paste() {
         .fetch_text(&candidate, 0, None)
         .await
         .expect("the reused alias must resolve to the new paste");
+    assert_eq!(fetched.text, "new alias body");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_in_progress_does_not_let_a_writer_overwrite_the_expired_alias() {
+    let fake = FakeS3::start().await;
+    let candidate = "abacus-abdomen-zoology".to_string();
+    let store = fake
+        .store()
+        .await
+        .with_alias_candidates(vec![candidate.clone()]);
+    let old_target = "pastes/2026-10-28/expiredalias";
+    let old_expiry = (Utc::now() - Duration::days(1)).to_rfc3339();
+    let alias_key = format!("words/{candidate}");
+    fake.seed(
+        &alias_key,
+        old_target.as_bytes(),
+        "text/plain",
+        &[
+            ("kind", "alias"),
+            ("target", old_target),
+            ("expires-at", old_expiry.as_str()),
+        ],
+    );
+
+    fake.hold(Gate::DeleteObject);
+    let cleanup_store = store.clone();
+    let cleanup = tokio::spawn(async move {
+        cleanup_store
+            .cleanup(CleanupOptions {
+                dry_run: false,
+                multipart_older_than: std::time::Duration::from_secs(3_600),
+            })
+            .await
+    });
+    fake.wait_until_blocked(Gate::DeleteObject).await;
+
+    let error = store
+        .store_text(b"new alias body", None, None, Some(Ttl::days(1)))
+        .await
+        .expect_err("the cleanup-pending alias must stay taken");
+    assert!(
+        matches!(error, StoreError::AliasUnavailable { attempts: 1 }),
+        "got {error:?}"
+    );
+    assert_eq!(
+        fake.object(&alias_key)
+            .expect("the old alias must stay until the delete")
+            .body,
+        old_target.as_bytes()
+    );
+    assert!(
+        fake.keys().iter().all(|key| !key.starts_with("pastes/")),
+        "a failed race must write no paste"
+    );
+
+    fake.release();
+    let report = cleanup
+        .await
+        .expect("cleanup task must finish")
+        .expect("cleanup must succeed");
+    assert_eq!(report.aliases_deleted, vec![alias_key.clone()]);
+    assert!(fake.object(&alias_key).is_none());
+
+    let stored = store
+        .store_text(b"new alias body", None, None, Some(Ttl::days(1)))
+        .await
+        .expect("the alias must be free after cleanup finishes");
+    assert_eq!(stored.words.as_deref(), Some(candidate.as_str()));
+    assert_eq!(
+        fake.object(&alias_key)
+            .expect("the new alias must exist")
+            .body,
+        stored.key.as_bytes()
+    );
+    let fetched = store
+        .fetch_text(&candidate, 0, None)
+        .await
+        .expect("the alias must resolve to the new paste");
     assert_eq!(fetched.text, "new alias body");
 }
 
