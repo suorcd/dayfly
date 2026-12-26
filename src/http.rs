@@ -446,6 +446,7 @@ pub(crate) fn status_for(e: &StoreError) -> StatusCode {
         StoreError::TooManySegments { .. } | StoreError::AmbiguousId(_) => StatusCode::CONFLICT,
         StoreError::CopyLimit { .. } => StatusCode::BAD_REQUEST,
         StoreError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        StoreError::RequestBody => StatusCode::BAD_REQUEST,
         StoreError::RequestTimeout(_) => StatusCode::REQUEST_TIMEOUT,
         StoreError::S3(_) => StatusCode::BAD_GATEWAY,
         StoreError::QuotaExceeded => StatusCode::INSUFFICIENT_STORAGE,
@@ -845,7 +846,7 @@ async fn upload_dispatch(
         let body = req.into_body();
         let stream = body
             .into_data_stream()
-            .map(|item| item.map_err(|e| StoreError::Io(e.to_string())));
+            .map(|item| item.map_err(|_| StoreError::RequestBody));
         // A stalled body fails with 408 instead of holding the upload
         // task. The timeout stream ends the stream with one error, so
         // the store writes no object for the stalled upload.
@@ -1756,7 +1757,7 @@ async fn client_context(
                         paste_id = %log_paste_id_from_path(request.uri().path(), log_raw_paste_ids),
                         "ignoring an unusable X-Forwarded-For chain"
                     );
-                    peer.ip()
+                    client_addr::normalize_ip(peer.ip())
                 }
             },
         );
@@ -1984,7 +1985,9 @@ pub(crate) fn classify_request(method: &str, path: &str) -> RequestClass {
         {
             RequestClass::Upload
         }
-        "GET" if path == "/v1/pastes" || path == "/pastes" || path.ends_with("/search") => {
+        "GET" | "HEAD"
+            if path == "/v1/pastes" || path == "/pastes" || path.ends_with("/search") =>
+        {
             RequestClass::SearchList
         }
         _ => RequestClass::General,
@@ -2373,10 +2376,11 @@ async fn metrics_source_check(
         return StatusCode::FORBIDDEN.into_response();
     };
     let allowed = state.store().config.metrics_allowed_networks.clone();
+    let peer_ip = client_addr::normalize_ip(peer.ip());
     let permitted = if allowed.is_empty() {
-        peer.ip().is_loopback()
+        peer_ip.is_loopback()
     } else {
-        allowed.iter().any(|network| network.contains(peer.ip()))
+        allowed.iter().any(|network| network.contains(peer_ip))
     };
     if permitted {
         next.run(request).await
@@ -2433,7 +2437,7 @@ async fn append_inner(state: &AppState, headers: &HeaderMap, id: &str, req: Requ
     } {
         let chunk = match chunk {
             Ok(chunk) => chunk,
-            Err(e) => return error_response(StoreError::Io(e.to_string())),
+            Err(_) => return error_response(StoreError::RequestBody),
         };
         let new_len = u64::try_from(bytes.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);
         if new_len > limit {
@@ -3348,6 +3352,55 @@ mod tests {
         );
         assert_eq!(classify_request("GET", "/"), RequestClass::General);
         assert_eq!(classify_request("POST", "/mcp"), RequestClass::General);
+        assert_eq!(
+            classify_request("HEAD", "/v1/pastes"),
+            RequestClass::SearchList
+        );
+        assert_eq!(
+            classify_request("HEAD", "/pastes"),
+            RequestClass::SearchList
+        );
+        assert_eq!(
+            classify_request("HEAD", "/v1/pastes/abc/search"),
+            RequestClass::SearchList
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_head_over_the_search_cap_gets_503() {
+        let state = state_with_limits(0, 0, 0, 0, 0, 1).await;
+        let app = Router::new()
+            .route(
+                "/v1/pastes",
+                get(|| async { futures::future::pending::<Response>().await }),
+            )
+            .layer(middleware::from_fn_with_state(state.clone(), in_flight_cap))
+            .with_state(state);
+        let first = tokio::spawn(
+            app.clone().oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri("/v1/pastes")
+                    .body(Body::empty())
+                    .expect("request must build"),
+            ),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            app.oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri("/v1/pastes")
+                    .body(Body::empty())
+                    .expect("request must build"),
+            ),
+        )
+        .await
+        .expect("a capped HEAD must answer within 10 seconds")
+        .expect("router call must complete");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        first.abort();
     }
 
     #[tokio::test]

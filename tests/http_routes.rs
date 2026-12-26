@@ -6,9 +6,11 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::Router;
+use bytes::Bytes;
 use chrono::{DateTime, Duration, Utc};
 use common::{FailOp, FakeS3};
 use dayfly::http::{api_router, app_router, AppState, MULTIPART_METADATA_MAX_BYTES};
@@ -72,6 +74,62 @@ fn multipart_headers(boundary: &str) -> Vec<(&'static str, String)> {
         "content-type",
         format!("multipart/form-data; boundary={boundary}"),
     )]
+}
+
+#[tokio::test]
+async fn client_body_stream_errors_are_stable_client_errors() {
+    let fake = FakeS3::start().await;
+    let app = common::app(fake.store().await);
+
+    let failing_body = || {
+        Body::from_stream(futures::stream::iter(vec![
+            Ok::<Bytes, std::io::Error>(Bytes::from_static(b"partial")),
+            Err(std::io::Error::other("secret transport detail")),
+        ]))
+    };
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/upload")
+        .header("content-type", "text/plain")
+        .body(failing_body())
+        .expect("request must build");
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value = common::json_body(&body);
+    assert_eq!(value["code"], "invalid_request");
+    assert!(
+        !String::from_utf8_lossy(&body).contains("secret transport detail"),
+        "transport error detail must not be echoed: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(
+        fake.puts().is_empty(),
+        "a failed body stream must write no paste"
+    );
+
+    let stored = fake
+        .store()
+        .await
+        .store_text(b"base", None, None, None)
+        .await
+        .expect("base paste must store");
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/v1/pastes/{}/append", stored.id))
+        .body(failing_body())
+        .expect("request must build");
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value = common::json_body(&body);
+    assert_eq!(value["code"], "invalid_request");
+    assert_eq!(
+        fake.keys()
+            .iter()
+            .filter(|key| key.starts_with(&format!("{}/", stored.key)))
+            .count(),
+        0,
+        "a failed append body stream must write no segment"
+    );
 }
 
 #[tokio::test]

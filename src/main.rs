@@ -392,29 +392,73 @@ async fn wait_for_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {
     }
 }
 
-/// Wait for SIGINT or SIGTERM and return its name.
-async fn shutdown_signal() -> &'static str {
+/// Installed SIGINT/SIGTERM streams.
+///
+/// Install both before binding a listener. Registering inside an async
+/// task that starts after the listener opens leaves a window where an
+/// early signal uses the default disposition and kills the process
+/// without the graceful drain.
+struct ShutdownSignals {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        match signal(SignalKind::terminate()) {
-            Ok(mut terminate) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => "SIGINT",
-                    _ = terminate.recv() => "SIGTERM",
-                }
-            }
-            Err(error) => {
+    interrupt: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    terminate: Option<tokio::signal::unix::Signal>,
+}
+
+impl ShutdownSignals {
+    fn install() -> Self {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let interrupt = signal(SignalKind::interrupt()).map(Some).unwrap_or_else(|error| {
+                tracing::warn!("cannot listen for SIGINT: {error}");
+                None
+            });
+            let terminate = signal(SignalKind::terminate()).map(Some).unwrap_or_else(|error| {
                 tracing::warn!("cannot listen for SIGTERM: {error}");
-                let _ = tokio::signal::ctrl_c().await;
-                "SIGINT"
+                None
+            });
+            Self {
+                interrupt,
+                terminate,
             }
         }
+        #[cfg(not(unix))]
+        {
+            Self {}
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-        "interrupt"
+
+    /// Wait for one signal and return its name.
+    async fn wait(mut self) -> &'static str {
+        #[cfg(unix)]
+        {
+            match (self.interrupt.as_mut(), self.terminate.as_mut()) {
+                (Some(interrupt), Some(terminate)) => {
+                    tokio::select! {
+                        _ = interrupt.recv() => "SIGINT",
+                        _ = terminate.recv() => "SIGTERM",
+                    }
+                }
+                (Some(interrupt), None) => {
+                    let _ = interrupt.recv().await;
+                    "SIGINT"
+                }
+                (None, Some(terminate)) => {
+                    let _ = terminate.recv().await;
+                    "SIGTERM"
+                }
+                (None, None) => {
+                    let _ = tokio::signal::ctrl_c().await;
+                    "SIGINT"
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+            "interrupt"
+        }
     }
 }
 
@@ -638,6 +682,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Command::Serve { bind }) => {
             let bind_addr = serve_bind.unwrap_or(bind.unwrap_or_else(|| config.http_bind.clone()));
+            let shutdown_signals = ShutdownSignals::install();
             let cleanup_metrics = metrics.clone();
             let state = match metrics {
                 Some(metrics) => AppState::with_metrics(store, metrics),
@@ -668,7 +713,7 @@ async fn main() -> anyhow::Result<()> {
             let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
             let shutdown_wait = shutdown_rx.clone();
             tokio::spawn(async move {
-                let reason = shutdown_signal().await;
+                let reason = shutdown_signals.wait().await;
                 tracing::info!("shutdown requested by {reason}");
                 if shutdown_tx.send(true).is_err() {
                     tracing::warn!("shutdown flag has no receivers");
