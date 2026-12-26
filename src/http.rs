@@ -190,8 +190,7 @@ impl AppState {
 // Axum handlers return `Response` directly; boxing it here would only add
 // indirection at every call site.
 #[allow(clippy::result_large_err)]
-pub(crate) fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
-    let store = state.store();
+pub(crate) fn check_auth(store: &Store, headers: &HeaderMap) -> Result<(), Response> {
     let Some(token) = store.config.http_bearer_token.as_deref() else {
         return Ok(());
     };
@@ -220,11 +219,11 @@ pub(crate) fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<(), Re
 // Axum handlers return `Response` directly; boxing it here would only add
 // indirection at every call site.
 #[allow(clippy::result_large_err)]
-pub(crate) fn check_read_auth(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
-    if state.store().config.write_requires_token {
+pub(crate) fn check_read_auth(store: &Store, headers: &HeaderMap) -> Result<(), Response> {
+    if store.config.write_requires_token {
         return Ok(());
     }
-    check_auth(state, headers)
+    check_auth(store, headers)
 }
 
 fn unauthorized_response() -> Response {
@@ -248,13 +247,12 @@ fn unauthorized_response() -> Response {
 // The error carries the shared auth response unchanged.
 #[allow(clippy::result_large_err)]
 pub(crate) async fn check_paste_control(
-    state: &AppState,
+    store: &Store,
     headers: &HeaderMap,
     id: &str,
     paste_token: Option<&str>,
 ) -> Result<(), Response> {
-    let store = state.store();
-    if store.config.http_bearer_token.is_some() && check_auth(state, headers).is_ok() {
+    if store.config.http_bearer_token.is_some() && check_auth(store, headers).is_ok() {
         return Ok(());
     }
     if store.config.paste_tokens {
@@ -275,7 +273,7 @@ pub(crate) async fn check_paste_control(
         }
         return Err(unauthorized_response());
     }
-    check_auth(state, headers)
+    check_auth(store, headers)
 }
 
 /// Why a listing request was refused.
@@ -298,18 +296,14 @@ pub(crate) enum ListAccessError {
 // The error carries the shared auth response unchanged. Boxing it here
 // would only add an allocation at every refused listing request.
 #[allow(clippy::result_large_err)]
-pub(crate) fn check_list_access(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<(), ListAccessError> {
-    let store = state.store();
+pub(crate) fn check_list_access(store: &Store, headers: &HeaderMap) -> Result<(), ListAccessError> {
     if !store.config.list_requires_token {
-        return check_read_auth(state, headers).map_err(ListAccessError::Unauthorized);
+        return check_read_auth(store, headers).map_err(ListAccessError::Unauthorized);
     }
     if store.config.list_token_gate_denied() {
         return Err(ListAccessError::MissingToken);
     }
-    check_auth(state, headers).map_err(ListAccessError::Unauthorized)
+    check_auth(store, headers).map_err(ListAccessError::Unauthorized)
 }
 
 /// One response for every route when listing is off.
@@ -742,13 +736,13 @@ async fn upload_dispatch(
     Query(query): Query<HashMap<String, String>>,
     req: Request,
 ) -> Response {
-    if let Err(resp) = check_auth(&state, &headers) {
+    let store = state.store();
+    if let Err(resp) = check_auth(&store, &headers) {
         return resp;
     }
     if !api_write_allowed(&headers) {
         return forbidden_write();
     }
-    let store = state.store();
     let peer_trusted = peer_is_trusted(&req, &store.config);
     let created_by = req
         .extensions()
@@ -978,10 +972,10 @@ async fn multipart_inner(
 }
 
 async fn meta_inner(state: &AppState, headers: &HeaderMap, id: &str) -> Response {
-    if let Err(resp) = check_read_auth(state, headers) {
+    let store = state.store();
+    if let Err(resp) = check_read_auth(&store, headers) {
         return resp;
     }
-    let store = state.store();
     let expose_creator_addr = store.config.expose_creator_addr;
     match store.head_metadata_live(id).await {
         Ok(meta) => Json(MetaEnvelope::from_meta(meta, expose_creator_addr)).into_response(),
@@ -1005,7 +999,8 @@ async fn search_inner(
     id: &str,
     query: &HashMap<String, String>,
 ) -> Response {
-    if let Err(resp) = check_read_auth(state, headers) {
+    let store = state.store();
+    if let Err(resp) = check_read_auth(&store, headers) {
         return resp;
     }
     let Some(text) = query.get("q").filter(|value| !value.is_empty()) else {
@@ -1027,7 +1022,7 @@ async fn search_inner(
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(0),
     };
-    match state.store().search_text(id, text, options).await {
+    match store.search_text(id, text, options).await {
         Ok(result) => Json(serde_json::json!({
             "hits": result.hits.iter().map(|hit| serde_json::json!({
                 "line": hit.line,
@@ -1098,10 +1093,10 @@ async fn download_response(
     is_head: bool,
     raw_fallback: bool,
 ) -> Response {
-    if let Err(resp) = check_read_auth(state, headers) {
+    let store = state.store();
+    if let Err(resp) = check_read_auth(&store, headers) {
         return resp;
     }
-    let store = state.store();
     let meta = match store.head_metadata(id).await {
         Ok(m) => m,
         Err(e) => return error_response(e),
@@ -1316,10 +1311,11 @@ async fn list_handler(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    if !state.store().config.list_enabled {
+    let store = state.store();
+    if !store.config.list_enabled {
         return listing_disabled_response();
     }
-    if let Err(error) = check_list_access(&state, &headers) {
+    if let Err(error) = check_list_access(&store, &headers) {
         return list_access_response(error);
     }
     let window = match parse_list_query(&query) {
@@ -1334,7 +1330,6 @@ async fn list_handler(
         Ok(cursor) => cursor,
         Err(e) => return error_response(e),
     };
-    let store = state.store();
     let result = match &window {
         ListWindowRequest::Date(date) => {
             store
@@ -1511,8 +1506,9 @@ async fn set_ttl_inner(
     id: &str,
     query: &HashMap<String, String>,
 ) -> Response {
+    let store = state.store();
     let paste_token = header_str(headers, "x-paste-token");
-    if let Err(resp) = check_paste_control(state, headers, id, paste_token.as_deref()).await {
+    if let Err(resp) = check_paste_control(&store, headers, id, paste_token.as_deref()).await {
         return resp;
     }
     if !api_write_allowed(headers) {
@@ -1527,7 +1523,6 @@ async fn set_ttl_inner(
         Ok(None) => return bad_request("a TTL is required".to_string()),
         Err(e) => return ttl_error_response(e),
     };
-    let store = state.store();
     let expose_creator_addr = store.config.expose_creator_addr;
     match store.set_ttl(id, ttl).await {
         Ok(meta) => Json(MetaEnvelope::from_meta(meta, expose_creator_addr)).into_response(),
@@ -1541,14 +1536,15 @@ async fn delete_dated(
     Path((date, random)): Path<(String, String)>,
 ) -> Response {
     let id = format!("{date}/{random}");
+    let store = state.store();
     let paste_token = header_str(&headers, "x-paste-token");
-    if let Err(resp) = check_paste_control(&state, &headers, &id, paste_token.as_deref()).await {
+    if let Err(resp) = check_paste_control(&store, &headers, &id, paste_token.as_deref()).await {
         return resp;
     }
     if !api_write_allowed(&headers) {
         return forbidden_write();
     }
-    match state.store().delete(&id).await {
+    match store.delete(&id).await {
         Ok(()) => (StatusCode::NO_CONTENT, "").into_response(),
         Err(e) => error_response(e),
     }
@@ -1559,15 +1555,16 @@ async fn delete_bare(
     headers: HeaderMap,
     Path(random): Path<String>,
 ) -> Response {
+    let store = state.store();
     let paste_token = header_str(&headers, "x-paste-token");
-    if let Err(resp) = check_paste_control(&state, &headers, &random, paste_token.as_deref()).await
+    if let Err(resp) = check_paste_control(&store, &headers, &random, paste_token.as_deref()).await
     {
         return resp;
     }
     if !api_write_allowed(&headers) {
         return forbidden_write();
     }
-    match state.store().delete(&random).await {
+    match store.delete(&random).await {
         Ok(()) => (StatusCode::NO_CONTENT, "").into_response(),
         Err(e) => error_response(e),
     }
@@ -2117,7 +2114,8 @@ async fn map_method_not_allowed(
 /// The check is [`check_auth`], so `/mcp` and the REST routes agree on the
 /// token, the scheme, and the 401 JSON error.
 async fn require_bearer(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    match check_auth(&state, request.headers()) {
+    let store = state.store();
+    match check_auth(&store, request.headers()) {
         Ok(()) => next.run(request).await,
         Err(response) => response,
     }
@@ -2241,14 +2239,14 @@ async fn metrics_source_check(
 }
 
 async fn append_inner(state: &AppState, headers: &HeaderMap, id: &str, req: Request) -> Response {
+    let store = state.store();
     let paste_token = header_str(headers, "x-paste-token");
-    if let Err(resp) = check_paste_control(state, headers, id, paste_token.as_deref()).await {
+    if let Err(resp) = check_paste_control(&store, headers, id, paste_token.as_deref()).await {
         return resp;
     }
     if !api_write_allowed(headers) {
         return forbidden_write();
     }
-    let store = state.store();
     let peer_trusted = peer_is_trusted(&req, &store.config);
     let limit = store.config.max_text_paste_bytes();
     let body_read_timeout = store.config.http_body_read_timeout_seconds;

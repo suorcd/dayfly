@@ -817,9 +817,11 @@ and keeps the running configuration. A successful reload writes one
 line with the changed field names and the safe summary. It never writes
 a value.
 
-Each operation uses one store snapshot. A reload affects the next
-request, not one in progress. An existing HTTP MCP session takes the
-current snapshot for each tool call.
+Each operation uses one store snapshot. An HTTP or UI request takes one
+snapshot and uses it for both the auth check and the operation, so a
+reload cannot split one request. A reload affects the next request, not
+one in progress. An existing HTTP MCP session takes the current snapshot
+for each tool call.
 
 `mcp` (stdio) reads the environment at startup and does not watch the
 file. If the process has no environment file, `serve` writes one line

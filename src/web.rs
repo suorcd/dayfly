@@ -771,10 +771,10 @@ async fn index_handler(
     headers: HeaderMap,
     req: Request,
 ) -> Response {
-    if let Err(resp) = check_read_auth(&state, &headers) {
+    let store = state.store();
+    if let Err(resp) = check_read_auth(&store, &headers) {
         return resp;
     }
-    let store = state.store();
     let peer_trusted = peer_is_trusted(&req, &store.config);
     let footer = Footer::from_config(&store.config);
     let default_ttl = store.config.default_ttl_days;
@@ -832,7 +832,8 @@ async fn text_submit_handler(
     client: Option<Extension<ClientAddr>>,
     Form(form): Form<TextForm>,
 ) -> Response {
-    if let Err(resp) = check_auth(&state, &headers) {
+    let store = state.store();
+    if let Err(resp) = check_auth(&store, &headers) {
         return resp;
     }
     if !same_origin_allowed(&headers) {
@@ -840,7 +841,6 @@ async fn text_submit_handler(
     }
     let created_by = client.map(|Extension(address)| address.0.to_string());
     let filename = form.filename.filter(|f| !f.trim().is_empty());
-    let store = state.store();
     let footer = Footer::from_config(&store.config);
     let ttl = match form.ttl_days {
         Some(days) => match Ttl::checked_days(days) {
@@ -1037,14 +1037,14 @@ async fn upload_submit_handler(
     client: Option<Extension<ClientAddr>>,
     mut multipart: Multipart,
 ) -> Response {
-    if let Err(resp) = check_auth(&state, &headers) {
+    let store = state.store();
+    if let Err(resp) = check_auth(&store, &headers) {
         return resp;
     }
     if !same_origin_allowed(&headers) {
         return forbidden_page();
     }
     let created_by = client.map(|Extension(address)| address.0.to_string());
-    let store = state.store();
     let footer = Footer::from_config(&store.config);
     if !multipart_length_allows(&store, &headers) {
         return error_page(
@@ -1179,14 +1179,14 @@ async fn create_submit_handler(
     client: Option<Extension<ClientAddr>>,
     mut multipart: Multipart,
 ) -> Response {
-    if let Err(resp) = check_auth(&state, &headers) {
+    let store = state.store();
+    if let Err(resp) = check_auth(&store, &headers) {
         return resp;
     }
     if !same_origin_allowed(&headers) {
         return forbidden_page();
     }
     let created_by = client.map(|Extension(address)| address.0.to_string());
-    let store = state.store();
     let footer = Footer::from_config(&store.config);
     if !multipart_length_allows(&store, &headers) {
         return error_page(
@@ -1512,7 +1512,7 @@ async fn list_handler(
         )
             .into_response();
     }
-    if let Err(error) = check_list_access(&state, &headers) {
+    if let Err(error) = check_list_access(&store, &headers) {
         return match error {
             // A configured token already gated this page, and the shared
             // JSON auth error is what every other UI route returns.
@@ -1544,7 +1544,6 @@ async fn list_handler(
     };
     // list_window already filters expired objects (HeadObject per key),
     // so this page is consistent with the API's read-time expiry check.
-    let store = state.store();
     let (start_value, end_value) = match &request {
         ListWindowRequest::Default => {
             let (start_date, end_date) =
@@ -1664,9 +1663,7 @@ async fn list_handler(
                 )
             })
             .unwrap_or_default();
-        format!(
-            "<p class=\"muted pagination\">More pastes exist beyond this page.{link}</p>"
-        )
+        format!("<p class=\"muted pagination\">More pastes exist beyond this page.{link}</p>")
     } else {
         String::new()
     };
@@ -1753,15 +1750,15 @@ async fn delete_submit_handler(
     headers: HeaderMap,
     Form(form): Form<DeleteForm>,
 ) -> Response {
+    let store = state.store();
     if let Err(resp) =
-        check_paste_control(&state, &headers, &form.id, form.paste_token.as_deref()).await
+        check_paste_control(&store, &headers, &form.id, form.paste_token.as_deref()).await
     {
         return resp;
     }
     if !same_origin_allowed(&headers) {
         return forbidden_page();
     }
-    let store = state.store();
     let footer = Footer::from_config(&store.config);
     match store.delete(&form.id).await {
         Ok(()) => Redirect::to("/pastes").into_response(),
@@ -1883,10 +1880,10 @@ async fn view_inner(
     id: &str,
     query: &HashMap<String, String>,
 ) -> Response {
-    if let Err(resp) = check_read_auth(state, headers) {
+    let store = state.store();
+    if let Err(resp) = check_read_auth(&store, headers) {
         return resp;
     }
-    let store = state.store();
     let footer = Footer::from_config(&store.config);
     let options = match parse_view_options(query, store.config.view_line_numbers) {
         Ok(options) => options,
