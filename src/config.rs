@@ -1360,6 +1360,104 @@ pub fn credential_warnings(_path: &str) -> Vec<String> {
     Vec::new()
 }
 
+/// True when `value` is an absolute HTTP(S) URL with a usable host.
+///
+/// The check rejects a scheme with no authority, a missing or malformed
+/// bracketed IPv6 host, and a port that is not 1..=65535 or 0. It does
+/// not resolve names or inspect the path.
+fn is_http_url_with_host(value: &str) -> bool {
+    let Some(rest) = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    if rest.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    if host_port.is_empty() {
+        return false;
+    }
+    if let Some(rest) = host_port.strip_prefix('[') {
+        let Some((host, rest)) = rest.split_once(']') else {
+            return false;
+        };
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(port) = rest.strip_prefix(':') else {
+            return false;
+        };
+        return !port.is_empty()
+            && port.chars().all(|c| c.is_ascii_digit())
+            && port.parse::<u16>().is_ok();
+    }
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (host_port, None),
+    };
+    if host.is_empty()
+        || host.contains(':')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return false;
+    }
+    match port {
+        Some(port) => {
+            !port.is_empty()
+                && port.chars().all(|c| c.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        }
+        None => true,
+    }
+}
+
+/// True when `value` is a `host:port` bind address with a usable port.
+///
+/// Hostnames, IPv4 literals, and bracketed IPv6 literals are accepted.
+/// Port 0 is accepted because the listener can request an ephemeral port.
+fn is_bind_host_port(value: &str) -> bool {
+    if value.is_empty() || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        let Some((host, rest)) = rest.split_once(']') else {
+            return false;
+        };
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        let Some(port) = rest.strip_prefix(':') else {
+            return false;
+        };
+        (host, port)
+    } else {
+        let Some((host, port)) = value.rsplit_once(':') else {
+            return false;
+        };
+        if host.is_empty()
+            || host.contains(':')
+            || !host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        {
+            return false;
+        }
+        (host, port)
+    };
+    let _ = host;
+    !port.is_empty()
+        && port.chars().all(|c| c.is_ascii_digit())
+        && port.parse::<u16>().is_ok()
+}
+
 /// Return true when the bind address accepts connections from this host only.
 ///
 /// The check reads the host part of `host:port`. It does not resolve names,
@@ -1686,6 +1784,17 @@ impl ConfigSource {
             .or_else(|| self.file_values.get(name).cloned())
     }
 
+    /// Read one value where a set process value wins even when it is blank.
+    ///
+    /// Credentials such as `DAYFLY_HTTP_BEARER_TOKEN` use this form: a
+    /// set-but-blank variable is a fault, not a request to fall back to
+    /// the file.
+    pub fn get_with_blank_process(&self, name: &str) -> Option<String> {
+        env::var(name)
+            .ok()
+            .or_else(|| self.file_values.get(name).cloned())
+    }
+
     /// Read one value. A blank value means unset.
     pub fn get_nonempty(&self, name: &str) -> Option<String> {
         self.get(name).filter(|value| !value.trim().is_empty())
@@ -1775,7 +1884,13 @@ impl Config {
 
     /// Validate a merged configuration source and return every fault.
     pub fn validate_source(source: &ConfigSource) -> ConfigValidation {
-        Self::validate_lookup(|name| source.get(name))
+        Self::validate_lookup(|name| {
+            if name == "DAYFLY_HTTP_BEARER_TOKEN" {
+                source.get_with_blank_process(name)
+            } else {
+                source.get(name)
+            }
+        })
     }
 
     /// Files that a reload watch must follow.
@@ -1828,7 +1943,7 @@ impl Config {
 
         let endpoint = match required(&lookup, "S3_ENDPOINT") {
             Ok(endpoint) => {
-                if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+                if !is_http_url_with_host(&endpoint) {
                     faults.push(ConfigError::BadEndpoint);
                 }
                 endpoint
@@ -2183,6 +2298,12 @@ impl Config {
             "DAYFLY_HTTP_BIND",
             field_default("DAYFLY_HTTP_BIND").unwrap_or("127.0.0.1:8080"),
         );
+        if !is_bind_host_port(&http_bind) {
+            faults.push(ConfigError::Invalid(
+                "DAYFLY_HTTP_BIND".to_string(),
+                "expected a host and port, for example 127.0.0.1:8080".to_string(),
+            ));
+        }
         let trusted_proxies = record(&mut faults, trusted_proxies(&lookup), Vec::new());
         let public_base_url =
             match optional_url(&lookup, "DAYFLY_PUBLIC_BASE_URL", MAX_PUBLIC_BASE_URL_CHARS) {
