@@ -86,7 +86,10 @@ pub(crate) async fn read_metadata_field(
     let mut bytes = Vec::new();
     loop {
         let chunk = if timeout_seconds == 0 {
-            field.chunk().await.map_err(|e| MultipartFieldError::Malformed(e.to_string()))?
+            field
+                .chunk()
+                .await
+                .map_err(|e| MultipartFieldError::Malformed(e.to_string()))?
         } else {
             match tokio::time::timeout(Duration::from_secs(timeout_seconds), field.chunk()).await {
                 Ok(result) => result.map_err(|e| MultipartFieldError::Malformed(e.to_string()))?,
@@ -2329,11 +2332,7 @@ async fn no_store_mcp_response(mut response: Response) -> Response {
 
 /// Buffer one `/mcp` request body under the configured read timeout and
 /// buffered-byte budget, so a stalled JSON body returns 408 promptly.
-async fn mcp_body_guard(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
+async fn mcp_body_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let timeout = state.store().config.http_body_read_timeout_seconds;
     if timeout == 0 {
         return next.run(request).await;
@@ -2381,7 +2380,10 @@ pub fn mcp_router(state: AppState) -> Router<AppState> {
     );
     Router::new()
         .nest_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(state.clone(), mcp_body_guard))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            mcp_body_guard,
+        ))
         .layer(middleware::from_fn_with_state(state, require_bearer))
         .layer(middleware::from_fn(require_same_origin))
         .layer(map_response(no_store_mcp_response))

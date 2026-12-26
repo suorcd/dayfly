@@ -446,15 +446,21 @@ mod tests {
     #[tokio::test]
     async fn small_known_length_overrun_is_a_length_mismatch() {
         let mut sink = FakeSink::default();
-        let result =
-            run_streaming_upload(chunk_stream(vec![b"abcdef".to_vec()]), &mut sink, Some(5), 100)
-                .await;
+        let result = run_streaming_upload(
+            chunk_stream(vec![b"abcdef".to_vec()]),
+            &mut sink,
+            Some(5),
+            100,
+        )
+        .await;
         match result {
             Err(StoreError::LengthMismatch {
                 expected: 5,
                 actual: 6,
             }) => {}
-            other => panic!("a small known-length overrun must be a length mismatch, got {other:?}"),
+            other => {
+                panic!("a small known-length overrun must be a length mismatch, got {other:?}")
+            }
         }
         assert!(sink.state.lock().unwrap().put_small.is_empty());
     }

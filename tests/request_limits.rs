@@ -266,9 +266,8 @@ async fn stalled_multipart_and_mcp_bodies_fail_with_request_timeout() {
     let app = dayfly::http::app_router(dayfly::http::AppState::new(store));
 
     let boundary = "stalled";
-    let prefix = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\npartial"
-    );
+    let prefix =
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\npartial");
     let body = Body::from_stream(
         futures::stream::once(async move { Ok::<Bytes, std::io::Error>(Bytes::from(prefix)) })
             .chain(futures::stream::pending()),
@@ -284,19 +283,14 @@ async fn stalled_multipart_and_mcp_bodies_fail_with_request_timeout() {
         )
         .body(body)
         .expect("request must build");
-    let (status, _, _) = tokio::time::timeout(
-        Duration::from_secs(4),
-        common::send(&app, request),
-    )
-    .await
-    .expect("a stalled multipart field must time out quickly");
+    let (status, _, _) = tokio::time::timeout(Duration::from_secs(4), common::send(&app, request))
+        .await
+        .expect("a stalled multipart field must time out quickly");
     assert_eq!(status, axum::http::StatusCode::REQUEST_TIMEOUT);
 
     let mcp_body = Body::from_stream(
-        futures::stream::once(async {
-            Ok::<Bytes, std::io::Error>(Bytes::from_static(b"{"))
-        })
-        .chain(futures::stream::pending()),
+        futures::stream::once(async { Ok::<Bytes, std::io::Error>(Bytes::from_static(b"{")) })
+            .chain(futures::stream::pending()),
     );
     let request = axum::http::Request::builder()
         .method("POST")
@@ -304,12 +298,10 @@ async fn stalled_multipart_and_mcp_bodies_fail_with_request_timeout() {
         .header("content-type", "application/json")
         .body(mcp_body)
         .expect("request must build");
-    let (status, _, body) = tokio::time::timeout(
-        Duration::from_secs(4),
-        common::send(&app, request),
-    )
-    .await
-    .expect("a stalled MCP body must time out quickly");
+    let (status, _, body) =
+        tokio::time::timeout(Duration::from_secs(4), common::send(&app, request))
+            .await
+            .expect("a stalled MCP body must time out quickly");
     assert_eq!(status, axum::http::StatusCode::REQUEST_TIMEOUT);
     assert_eq!(common::json_body(&body)["code"], "request_timeout");
 }

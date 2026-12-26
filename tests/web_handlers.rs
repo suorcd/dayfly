@@ -2072,7 +2072,12 @@ async fn xhtml_view_previews_escaped_source() {
     let store = fake.store().await;
     let text = "<html xmlns=\"http://www.w3.org/1999/xhtml\">hello</html>";
     let stored = store
-        .store_text(text.as_bytes(), Some("page.xhtml"), Some("application/xhtml+xml"), None)
+        .store_text(
+            text.as_bytes(),
+            Some("page.xhtml"),
+            Some("application/xhtml+xml"),
+            None,
+        )
         .await
         .expect("xhtml must store");
     let app = common::app(store);

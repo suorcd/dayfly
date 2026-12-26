@@ -1933,8 +1933,8 @@ nix run .#clean
 
 The command removes the `result` and `result-*` symlinks, `target/`,
 the active Cargo target directory (the shared
-`<git-common-dir>/cargo-target` and `$CARGO_TARGET_DIR` when set), and
-`.direnv/`. It finds `flake.nix` in the current directory or a parent
+`<git-common-dir>/cargo-target` and a `$CARGO_TARGET_DIR` inside the
+root), and `.direnv/`. It finds `flake.nix` in the current directory or a parent
 directory. Use `--root PATH` to name another flake. Use `--dry-run` to
 print the paths without removing them.
 

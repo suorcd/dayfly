@@ -289,9 +289,10 @@ pub fn short_expiration_rules(rules: &[LifecycleRule], max_ttl_days: u32) -> Vec
         .filter(|rule| {
             rule.status() == &ExpirationStatus::Enabled
                 && rule.expiration().is_some_and(|expiration| {
-                    expiration.days().is_some_and(|days| {
-                        i64::from(days) <= i64::from(max_ttl_days)
-                    }) || expiration.date().is_some()
+                    expiration
+                        .days()
+                        .is_some_and(|days| i64::from(days) <= i64::from(max_ttl_days))
+                        || expiration.date().is_some()
                 })
                 && prefix_affects_dayfly(
                     rule.filter()

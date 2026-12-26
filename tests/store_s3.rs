@@ -3180,7 +3180,11 @@ async fn fetch_text_tail_starts_at_a_utf8_boundary() {
         .await
         .expect("the tail must read");
 
-    assert_eq!(tail.offset, Some(2), "the offset must point at the first returned byte");
+    assert_eq!(
+        tail.offset,
+        Some(2),
+        "the offset must point at the first returned byte"
+    );
     assert_eq!(tail.returned_bytes, MAX_FETCH_TEXT_BYTES - 1);
     assert_eq!(tail.text.len() as u64, MAX_FETCH_TEXT_BYTES - 1);
     assert!(tail.text.bytes().all(|byte| byte == b'b'));
