@@ -3976,6 +3976,52 @@ async fn http_mcp_writes_a_fetch_file_under_the_configured_root() {
 }
 
 #[tokio::test]
+async fn http_mcp_fetch_file_replaces_a_destination_symlink_not_its_target() {
+    let fake = FakeS3::start().await;
+    let root = temp_dir("issue336-write-symlink-root");
+    let target = root.join("target.txt");
+    std::fs::write(&target, b"keep me").expect("target must be writable");
+    let link = root.join("link.txt");
+    std::os::unix::fs::symlink(&target, &link).expect("symlink must be creatable");
+    let app = app_router(state_with_local_root(&fake, &root).await);
+    let session = initialize_mcp_session(&app).await;
+    let text = "downloaded payload";
+    let id = store_text_id(&app, &session, 92, text).await;
+
+    let (status, _, body) = mcp_post(
+        &app,
+        &fetch_file_body(93, &id, link.to_str().expect("path must be UTF-8")),
+        Some(&session),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK);
+    let payload = sse_json(&body);
+    assert_eq!(
+        payload["result"]["isError"], false,
+        "a destination symlink inside the root must succeed, got: {payload}"
+    );
+    assert_eq!(
+        std::fs::read(&target).expect("the target must still exist"),
+        b"keep me",
+        "the rename must replace the link, not its target"
+    );
+    assert_eq!(
+        std::fs::read(&link).expect("the link name must now be a file"),
+        text.as_bytes()
+    );
+    assert!(
+        !std::fs::symlink_metadata(&link)
+            .expect("link metadata must be readable")
+            .file_type()
+            .is_symlink(),
+        "the destination must not remain a symlink"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn download_etag_honors_if_none_match_and_changes_after_append() {
     let fake = FakeS3::start().await;
     let store_a = fake.store().await;

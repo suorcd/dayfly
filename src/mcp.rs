@@ -99,11 +99,12 @@ async fn local_read_path(local: &LocalFiles, requested: &str) -> Result<PathBuf,
 /// Resolve a path that a tool will write.
 ///
 /// A destination that does not exist yet is resolved through its parent,
-/// because the file cannot be canonicalized before it exists. An
-/// existing destination is canonicalized, so a symlink that points
-/// outside the root is refused. The store writes a temporary file and
-/// renames it onto the destination, so a symlink swap after this check
-/// cannot move the file outside the root.
+/// because the file cannot be canonicalized before it exists. A symlink
+/// that points outside the root is refused, but one that stays inside it
+/// keeps its link name: the store writes a temporary file and renames it
+/// onto the destination, replacing the link itself rather than its
+/// target. A symlink swap after this check cannot move the write outside
+/// the root.
 async fn local_write_path(local: &LocalFiles, requested: &str) -> Result<PathBuf, StoreError> {
     match local {
         LocalFiles::Open => Ok(PathBuf::from(requested)),
@@ -127,14 +128,35 @@ async fn local_write_path(local: &LocalFiles, requested: &str) -> Result<PathBuf
                 return Err(StoreError::InvalidPath(requested.display().to_string()));
             };
             let candidate = real_parent.join(name);
-            if tokio::fs::symlink_metadata(&candidate).await.is_ok() {
-                let real = tokio::fs::canonicalize(&candidate).await.map_err(|e| {
-                    StoreError::InvalidPath(format!("cannot resolve {}: {e}", candidate.display()))
-                })?;
-                if !real.starts_with(root.as_path()) {
-                    return Err(StoreError::PathOutsideRoot(requested.display().to_string()));
+            match tokio::fs::symlink_metadata(&candidate).await {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    match tokio::fs::canonicalize(&candidate).await {
+                        Ok(real) => {
+                            if !real.starts_with(root.as_path()) {
+                                return Err(StoreError::PathOutsideRoot(
+                                    requested.display().to_string(),
+                                ));
+                            }
+                        }
+                        // A dangling link is replaceable at its own name;
+                        // the rename never follows it.
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => {
+                            return Err(StoreError::InvalidPath(format!(
+                                "cannot resolve {}: {error}",
+                                candidate.display()
+                            )));
+                        }
+                    }
                 }
-                return Ok(real);
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(StoreError::InvalidPath(format!(
+                        "cannot inspect {}: {error}",
+                        candidate.display()
+                    )));
+                }
             }
             Ok(candidate)
         }
@@ -1021,6 +1043,42 @@ mod tests {
             "the resolved destination keeps the requested file name"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_write_under_the_root_keeps_an_existing_symlink_name() {
+        let root = test_dir("write-link");
+        let target = root.join("target.txt");
+        std::fs::write(&target, b"keep").expect("test target must be writable");
+        let link = root.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink must be creatable");
+        let local = rooted(&root);
+        let resolved = local_write_path(&local, link.to_str().expect("UTF-8"))
+            .await
+            .expect("a link inside the root must resolve to its own name");
+        assert_eq!(
+            resolved,
+            root.canonicalize().expect("root").join("link.txt"),
+            "the destination must stay the symlink name, not its target"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_write_under_the_root_refuses_a_symlink_target_outside() {
+        let root = test_dir("write-link-outside");
+        let outside = test_dir("write-link-outside-target");
+        let target = outside.join("target.txt");
+        std::fs::write(&target, b"outside").expect("test target must be writable");
+        let link = root.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink must be creatable");
+        let local = rooted(&root);
+        match local_write_path(&local, link.to_str().expect("UTF-8")).await {
+            Err(StoreError::PathOutsideRoot(_)) => {}
+            other => panic!("a link out of the root must be refused, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[tokio::test]
