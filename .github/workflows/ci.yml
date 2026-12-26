@@ -15,7 +15,6 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - "**/*.md"
-      - "docs/**"
       - "LICENSE"
   workflow_dispatch:
 

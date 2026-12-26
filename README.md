@@ -49,8 +49,8 @@ in the secrets. The [Docker and Compose](#docker-and-compose) section
 gives the details.
 
 ```sh
-cp deploy/garage.env.example deploy/garage.env
-cp deploy/dayfly.env.example deploy/dayfly.env
+install -m 600 deploy/garage.env.example deploy/garage.env
+install -m 600 deploy/dayfly.env.example deploy/dayfly.env
 # Replace the example secrets in deploy/garage.env with openssl rand -hex 32 values.
 # Replace the example bearer token in deploy/dayfly.env with openssl rand -hex 32.
 docker compose up -d
@@ -793,14 +793,22 @@ first, then the file. These settings take effect on the next request:
 - `S3_ENDPOINT`, `S3_BUCKET`, `S3_REGION`, and both S3 credentials
   (`S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` or their `_FILE` forms)
 - `DAYFLY_MAX_TEXT_BYTES`, `DAYFLY_MAX_FILE_BYTES`,
-  `DAYFLY_MAX_PASTE_BYTES`, and `DAYFLY_SEARCH_MAX_BYTES`
+  `DAYFLY_MAX_PASTE_BYTES`, `DAYFLY_SEARCH_MAX_BYTES`, and
+  `DAYFLY_SEARCH_PREFIX_MAX_BYTES`
+- `S3_FORCE_PATH_STYLE`
+- `DAYFLY_MULTIPART_ABORT_AFTER`
 - `DAYFLY_ALIAS_WORDS`
 - `DAYFLY_DEFAULT_TTL_DAYS`, `DAYFLY_MIN_TTL_DAYS`,
   `DAYFLY_MAX_TTL_DAYS`, and `DAYFLY_TTL_CHOICES`
 - `DAYFLY_RETENTION_BY_SIZE`, `DAYFLY_RETENTION_MIN_DAYS`, and
   `DAYFLY_RETENTION_MAX_DAYS`
-- `DAYFLY_SHOW_WORDS`
+- `DAYFLY_SHOW_WORDS`, `DAYFLY_SHOW_INTERNAL_PATHS`, and
+  `DAYFLY_VIEW_LINE_NUMBERS`
 - `DAYFLY_INLINE_PDF`
+- `DAYFLY_LIST_DEFAULT_DAYS`
+- `DAYFLY_S3_CONNECT_TIMEOUT_SECONDS`,
+  `DAYFLY_S3_READ_TIMEOUT_SECONDS`, and
+  `DAYFLY_S3_OPERATION_TIMEOUT_SECONDS`
 - `DAYFLY_FAVICON_PATH`, `DAYFLY_ROBOTS_TXT_PATH`, and
   `DAYFLY_SECURITY_TXT_PATH`
 - `DAYFLY_TRUSTED_PROXIES`
@@ -825,6 +833,11 @@ These settings need a restart:
 - `DAYFLY_MCP_LOCAL_ROOT`: an MCP handler resolves it at startup.
 - `DAYFLY_CLEANUP_INTERVAL_SECONDS`: the cleanup loop starts at startup.
 - `DAYFLY_CLEANUP_ON_STARTUP`: the cleanup loop starts at startup.
+- `DAYFLY_HTTP_MAX_IN_FLIGHT`: the in-flight semaphores are built at
+  startup.
+- `DAYFLY_HTTP_MAX_UPLOADS`: the upload semaphore is built at startup.
+- `DAYFLY_HTTP_MAX_SEARCH_LIST`: the search/list semaphore is built at
+  startup.
 - `DAYFLY_HTTP_MAX_BUFFERED_BYTES`: the byte budget is built at startup.
 
 A reload that names a different bind or a startup-only setting writes
@@ -874,7 +887,8 @@ The registry has `dayfly_build_info`, `dayfly_http_requests_total`,
 `dayfly_http_request_duration_seconds`, `dayfly_http_requests_in_flight`,
 `dayfly_http_request_bytes_total`, `dayfly_http_response_bytes_total`,
 `dayfly_paste_operations_total`, `dayfly_s3_requests_total`,
-`dayfly_rate_limited_total`, `dayfly_multipart_orphans_aborted_total`,
+`dayfly_rate_limited_total`, `dayfly_in_flight_limited_total`,
+`dayfly_multipart_orphans_aborted_total`,
 `dayfly_lifecycle_short_expiration_rules`, `dayfly_cleanup_runs_total`,
 `dayfly_cleanup_pastes_deleted_total`,
 `dayfly_cleanup_aliases_deleted_total`, `dayfly_cleanup_failures_total`,
@@ -1342,7 +1356,10 @@ lines from byte 0 to `after_offset`. That prefix scan reads at most
 `search_prefix_too_large` and reads no prefix bytes. The same cap
 bounds a line-range read, which scans from byte 0 to find the lines.
 When `truncated` is true, send
-`next_offset` as `after_offset` to read the next page. The search uses
+`next_offset` as `after_offset` to read the next page. A hit near the
+window boundary can read enough following bytes to finish its line and
+requested context; a match that starts or ends past the scan budget is
+left for the next page. The search uses
 no index and is O(bytes read). A binary paste returns 415 with code
 `not_text`. An invalid regular expression returns 400 with code
 `invalid_search`.
@@ -1364,11 +1381,12 @@ Every HTTP error carries a stable `code`. The current values are:
 `range_not_satisfiable`, `invalid_request`, `invalid_id`,
 `invalid_date`, `invalid_range`, `invalid_cursor`, `invalid_title`,
 `invalid_tags`, `invalid_search`, `not_text`, `invalid_ttl`,
-`invalid_lifecycle`,
-`invalid_path`, `path_outside_root`, `local_files_disabled`,
-`alias_unavailable`, `io_error`, `s3_error`, `quota_exceeded`,
-`copy_limit`, `bucket_unavailable`, `partial_update`, `rate_limited`,
-`search_prefix_too_large`, and `method_not_allowed`. Do not parse the `error` text; branch on the
+`invalid_lifecycle`, `invalid_path`, `path_outside_root`,
+`local_files_disabled`, `alias_unavailable`, `io_error`, `s3_error`,
+`quota_exceeded`, `copy_limit`, `bucket_unavailable`, `partial_update`,
+`ambiguous_id`, `rate_limited`, `in_flight_limit`, `buffered_limit`,
+`request_timeout`, `search_prefix_too_large`, and
+`method_not_allowed`. Do not parse the `error` text; branch on the
 `code`.
 
 The MCP tools use the same codes. A domain error returns a tool result
@@ -1914,9 +1932,11 @@ nix run .#clean
 ```
 
 The command removes the `result` and `result-*` symlinks, `target/`,
-and `.direnv/`. It finds `flake.nix` in the current directory or a
-parent directory. Use `--root PATH` to name another flake. Use
-`--dry-run` to print the paths without removing them.
+the active Cargo target directory (the shared
+`<git-common-dir>/cargo-target` and `$CARGO_TARGET_DIR` when set), and
+`.direnv/`. It finds `flake.nix` in the current directory or a parent
+directory. Use `--root PATH` to name another flake. Use `--dry-run` to
+print the paths without removing them.
 
 Run `./scripts/clean.sh --help` or `nix run .#clean -- --help` to show
 all options.
@@ -2106,13 +2126,15 @@ Garage uses path-style addressing by default. Do not set
 `S3_FORCE_PATH_STYLE` in Compose. Issue #224 tracks virtual-hosted
 support.
 
-Before the first start, create the bucket and the key. Copy
-`deploy/garage.env.example` to `deploy/garage.env` and generate
-each value with `openssl rand -hex 32`. Copy
-`deploy/dayfly.env.example` to `deploy/dayfly.env` and set
-`DAYFLY_HTTP_BEARER_TOKEN` to a long random value. Keep the Compose
-ports on `127.0.0.1` unless a reverse proxy fronts the service. Garage
-is reachable only on the Compose network. Then run the bootstrap:
+Before the first start, create the bucket and the key. Create
+`deploy/garage.env` from `deploy/garage.env.example` with
+`install -m 600 deploy/garage.env.example deploy/garage.env` and
+generate each value with `openssl rand -hex 32`. Create
+`deploy/dayfly.env` from `deploy/dayfly.env.example` with the same
+mode and set `DAYFLY_HTTP_BEARER_TOKEN` to a long random value. Keep
+the Compose ports on `127.0.0.1` unless a reverse proxy fronts the
+service. Garage is reachable only on the Compose network. Then run
+the bootstrap:
 
 ```sh
 docker compose up -d
@@ -2148,21 +2170,34 @@ clients, not the Garage key. Never commit `deploy/dayfly.env` or
 
 ### systemd
 
-`deploy/dayfly.service` runs the binary on a host. It uses
-`EnvironmentFile`, `User=dayfly`, `NoNewPrivileges=true`, and a
-restart policy. Copy the binary to `/usr/local/bin/dayfly`. Copy
-`deploy/dayfly.env.example` to `/etc/dayfly/dayfly.env` and fill
-in the values. Copy the unit to
-`/etc/systemd/system/dayfly.service`, then enable and start it:
+`deploy/dayfly.service` runs the binary on a host. It runs as
+`User=dayfly`, uses `StateDirectory=dayfly`, sets
+`NoNewPrivileges=true`, and restarts on failure. It passes
+`--config /etc/dayfly/dayfly.env` so the file watcher reloads that
+file; it does not load the file through systemd `EnvironmentFile`,
+because process environment values would win over later file edits.
+Prepare the host, binary, and files:
 
 ```sh
-systemctl daemon-reload
-systemctl enable --now dayfly
+sudo useradd --system --user-group --home-dir /var/lib/dayfly --shell /usr/sbin/nologin dayfly
+sudo install -m 0755 target/release/dayfly /usr/local/bin/dayfly
+sudo install -d -m 0700 -o dayfly -g dayfly /etc/dayfly
+sudo install -m 0600 -o dayfly -g dayfly deploy/dayfly.env.example /etc/dayfly/dayfly.env
+sudo install -m 0644 deploy/dayfly.service /etc/systemd/system/dayfly.service
+```
+
+Fill in `/etc/dayfly/dayfly.env`, then enable and start the unit:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now dayfly
 ```
 
 The unit confines the service: `PrivateTmp=true`,
 `ProtectSystem=strict`, `ProtectHome=true`, and
-`ReadWritePaths=/var/lib/dayfly`.
+`StateDirectory=dayfly` (which creates `/var/lib/dayfly`). Edit
+`/etc/dayfly/dayfly.env` to apply settings that reload without a
+restart; startup-only settings need `sudo systemctl restart dayfly`.
 
 ## Manual cleanup
 

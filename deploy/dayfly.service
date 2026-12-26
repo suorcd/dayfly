@@ -7,15 +7,14 @@ Wants=network-online.target
 Type=simple
 User=dayfly
 Group=dayfly
-EnvironmentFile=/etc/dayfly/dayfly.env
-ExecStart=/usr/local/bin/dayfly serve
+StateDirectory=dayfly
+ExecStart=/usr/local/bin/dayfly --config /etc/dayfly/dayfly.env serve
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/dayfly
 
 [Install]
 WantedBy=multi-user.target

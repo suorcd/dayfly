@@ -18,7 +18,6 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - "**/*.md"
-      - "docs/**"
       - "LICENSE"
   workflow_dispatch:
 
@@ -41,6 +40,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the tag matches the package version
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          tag="${GITHUB_REF_NAME#v}"
+          echo "tag=$GITHUB_REF_NAME version=$version"
+          test "$tag" = "$version"
 
       - name: Install Nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32

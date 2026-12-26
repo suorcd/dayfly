@@ -5,8 +5,9 @@
 # Usage:
 #   scripts/clean.sh [--dry-run] [--rust-cache] [--root PATH]
 #
-# The command removes the Nix result symlinks, target/, and .direnv/.
-# --rust-cache also removes the Cargo registry, git, and sccache caches.
+# The command removes the Nix result symlinks, target/, the active
+# Cargo target directory, and .direnv/. --rust-cache also removes the
+# Cargo registry, git, and sccache caches.
 
 set -euo pipefail
 
@@ -29,6 +30,8 @@ Options:
 The command removes:
   result and result-* symlinks
   target/
+  the shared Git common Cargo target directory
+  $CARGO_TARGET_DIR when set
   .direnv/
 
 The --rust-cache option also removes:
@@ -149,6 +152,14 @@ while IFS= read -r -d '' path; do
 done < <(find "$ROOT" -maxdepth 1 -type l \( -name result -o -name 'result-*' \) -print0)
 
 remove_path "$ROOT/target"
+if command -v git >/dev/null 2>&1; then
+  if git_common="$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+    remove_path "$git_common/cargo-target"
+  fi
+fi
+if [ -n "${CARGO_TARGET_DIR:-}" ] && [ "$CARGO_TARGET_DIR" != "/" ]; then
+  remove_path "$CARGO_TARGET_DIR"
+fi
 remove_path "$ROOT/.direnv"
 
 if [ "$RUST_CACHE" = true ]; then
