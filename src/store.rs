@@ -2189,11 +2189,14 @@ impl Store {
         self.metrics.clone()
     }
 
-    /// Carry the live upload set across a reload.
+    /// Carry shared in-process state across a reload.
     ///
-    /// A reload builds a new `Store`. The new stale-upload sweep must not
-    /// abort an upload that the old store is still driving.
+    /// A reload builds a new `Store`. Active uploads, pending segment
+    /// reservations, and the alias claim mutex must stay shared with the
+    /// old store, so a stale sweep does not abort a live upload and two
+    /// snapshots cannot claim the same alias at the same time.
     pub(crate) fn adopt_active_uploads(&mut self, other: &Store) {
+        self.alias_lock = Arc::clone(&other.alias_lock);
         self.active_uploads = Arc::clone(&other.active_uploads);
         self.segment_reservations = Arc::clone(&other.segment_reservations);
     }
