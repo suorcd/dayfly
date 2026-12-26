@@ -6655,3 +6655,90 @@ async fn two_independent_stores_cannot_both_claim_one_alias() {
         .expect("the winner alias must remain");
     assert_eq!(alias.body, winner.key.as_bytes());
 }
+
+#[tokio::test]
+async fn search_regex_crossing_the_window_boundary_is_reported_once() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.search_max_bytes = 3;
+    let store = Store::from_config(config)
+        .await
+        .expect("the store must open");
+    let stored = store
+        .store_text(b"foobar\n", None, Some("text/plain"), None)
+        .await
+        .expect("the text must store");
+    let options = SearchOptions {
+        regex: true,
+        ..SearchOptions::default()
+    };
+    let first = store
+        .search_text(&stored.id, "foo.*", options)
+        .await
+        .expect("the first page must succeed");
+    assert!(
+        first.hits.is_empty(),
+        "the boundary match must wait for the next page"
+    );
+    let next = first
+        .next_offset
+        .expect("the first page needs a next offset");
+    let second = store
+        .search_text(
+            &stored.id,
+            "foo.*",
+            SearchOptions {
+                after_offset: next,
+                ..options
+            },
+        )
+        .await
+        .expect("the second page must succeed");
+    assert_eq!(second.hits.len(), 1);
+    assert_eq!(second.hits[0].byte_offset, 0);
+    assert_eq!(second.hits[0].ranges, vec![(0, 6)]);
+}
+
+#[tokio::test]
+async fn search_long_line_keeps_matches_before_the_window_end() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.search_max_bytes = 10;
+    let store = Store::from_config(config)
+        .await
+        .expect("the store must open");
+    let mut body = b"hit ".to_vec();
+    body.extend(vec![b'x'; 6000]);
+    body.push(b'\n');
+    let stored = store
+        .store_text(&body, None, Some("text/plain"), None)
+        .await
+        .expect("the text must store");
+    let result = store
+        .search_text(&stored.id, "hit", SearchOptions::default())
+        .await
+        .expect("the search must succeed");
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].byte_offset, 0);
+    assert_eq!(result.hits[0].ranges, vec![(0, 3)]);
+}
+
+#[tokio::test]
+async fn fetch_text_tail_keeps_utf8_truncation() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let stored = store
+        .store_text(b"a\xff", None, Some("text/plain"), None)
+        .await
+        .expect("the text must store");
+    let tail = store
+        .fetch_text_tail(&stored.id, 2)
+        .await
+        .expect("the tail must read");
+    assert_eq!(tail.text, "a");
+    assert_eq!(tail.returned_bytes, 1);
+    assert!(
+        tail.truncated,
+        "dropping the invalid trailing byte must report truncation"
+    );
+}

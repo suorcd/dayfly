@@ -346,3 +346,43 @@ async fn buffered_byte_budget_refuses_a_search_that_does_not_fit() {
         String::from_utf8_lossy(&body)
     );
 }
+
+#[tokio::test]
+async fn mcp_body_budget_applies_when_timeout_is_disabled_and_cap_is_enforced() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.http_body_read_timeout_seconds = 0;
+    config.http_max_buffered_bytes = 5;
+    let store = Store::from_config(config)
+        .await
+        .expect("the budget store must build");
+    let app = dayfly::http::app_router(dayfly::http::AppState::new(store));
+    let request = common::request(
+        "POST",
+        "/mcp",
+        &[("content-type", "application/json".to_string())],
+        b"{\"jsonrpc\":\"2.0\"}".to_vec(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_buffered_limit(status, &body);
+
+    let mut config = fake.config();
+    config.max_text_bytes = 1;
+    let store = Store::from_config(config)
+        .await
+        .expect("the cap store must build");
+    let app = dayfly::http::app_router(dayfly::http::AppState::new(store));
+    let cap = 1u64 + 1024 * 1024;
+    let request = common::request(
+        "POST",
+        "/mcp",
+        &[
+            ("content-type", "application/json".to_string()),
+            ("content-length", (cap + 1).to_string()),
+        ],
+        Vec::new(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, axum::http::StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(common::json_body(&body)["code"], "too_large");
+}

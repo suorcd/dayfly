@@ -2330,38 +2330,62 @@ async fn no_store_mcp_response(mut response: Response) -> Response {
     response
 }
 
-/// Buffer one `/mcp` request body under the configured read timeout and
-/// buffered-byte budget, so a stalled JSON body returns 408 promptly.
+/// Buffer one `/mcp` request body under the configured read timeout,
+/// request cap, and buffered-byte budget, so a stalled JSON body returns
+/// 408 promptly and an oversized body cannot exhaust memory.
 async fn mcp_body_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let timeout = state.store().config.http_body_read_timeout_seconds;
-    if timeout == 0 {
-        return next.run(request).await;
+    let store = state.store();
+    let timeout = store.config.http_body_read_timeout_seconds;
+    let cap = store
+        .config
+        .max_text_paste_bytes()
+        .saturating_add(1024 * 1024);
+    if let Some(length) = request
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+    {
+        if length > cap {
+            return error_response(StoreError::TooLarge { limit: cap });
+        }
     }
     let (parts, body) = request.into_parts();
     let mut stream = body.into_data_stream();
     let mut bytes = Vec::new();
     let mut guards = Vec::new();
     loop {
-        match tokio::time::timeout(Duration::from_secs(timeout), stream.next()).await {
-            Ok(Some(Ok(chunk))) => {
+        let next = if timeout == 0 {
+            stream.next().await
+        } else {
+            match tokio::time::timeout(Duration::from_secs(timeout), stream.next()).await {
+                Ok(item) => item,
+                Err(_) => {
+                    return (
+                        StatusCode::REQUEST_TIMEOUT,
+                        Json(serde_json::json!({
+                            "error": "request body read timed out",
+                            "code": "request_timeout",
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        };
+        match next {
+            Some(Ok(chunk)) => {
+                let new_len = (bytes.len() as u64).saturating_add(chunk.len() as u64);
+                if new_len > cap {
+                    return error_response(StoreError::TooLarge { limit: cap });
+                }
                 let Some(guard) = state.reserve_buffered(chunk.len() as u64) else {
                     return buffered_limit_response();
                 };
                 guards.push(guard);
                 bytes.extend_from_slice(&chunk);
             }
-            Ok(Some(Err(_))) => return bad_request("invalid request body".to_string()),
-            Ok(None) => break,
-            Err(_) => {
-                return (
-                    StatusCode::REQUEST_TIMEOUT,
-                    Json(serde_json::json!({
-                        "error": "request body read timed out",
-                        "code": "request_timeout",
-                    })),
-                )
-                    .into_response();
-            }
+            Some(Err(_)) => return bad_request("invalid request body".to_string()),
+            None => break,
         }
     }
     let response = next
