@@ -670,7 +670,7 @@ permissions and the lower total cap.
 | `DAYFLY_RETENTION_MAX_DAYS` | no | 365 | Maximum retention in whole days at zero bytes. Must be at least 1 and at most 3650, and must be at least `DAYFLY_RETENTION_MIN_DAYS` |
 | `DAYFLY_HTTP_BIND` | no | `127.0.0.1:8080` | HTTP bind address |
 | `DAYFLY_LOG_FORMAT` | no | `text` | Log format. `text` keeps the existing output. `json` writes one JSON object per line to stderr. A change needs a restart |
-| `DAYFLY_LOG_RAW_PASTE_IDS` | no | `false` | Log raw paste IDs, keys, and aliases in request and store logs. Off logs a short `sha256:` hash of the value instead, so a log reader cannot use it to read the paste. On restores raw values for debugging; treat raw logs as sensitive. Accepts `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`) |
+| `DAYFLY_LOG_RAW_PASTE_IDS` | no | `false` | Log raw paste IDs, keys, aliases, and upload IDs in request, store, and cleanup output. Off logs a short `sha256:` hash of the value instead, so a log reader cannot use it to read the paste. On restores raw values for debugging; treat raw logs as sensitive. Accepts `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`) |
 | `DAYFLY_METRICS_BIND` | no | (unset) | Private bind address for the Prometheus metrics listener. Unset starts no metrics listener. The public listener never serves `/metrics` |
 | `DAYFLY_METRICS_ALLOWED_NETWORKS` | no | (empty) | Comma-separated CIDR blocks allowed to scrape the metrics listener. A loopback bind needs no list. A non-loopback bind is refused at startup without a list. The check uses the socket peer, not `X-Forwarded-For` |
 | `DAYFLY_TRUSTED_PROXIES` | no | (empty) | Comma-separated CIDR blocks (bare addresses are single hosts) of reverse proxies whose `X-Forwarded-For` header is believed. Empty keeps the socket peer as the client and ignores forwarding headers. The chain is walked from the right; a malformed or over-long chain falls back to the peer with one warning. Set this before any per-client limit behind an ingress |
@@ -2116,6 +2116,11 @@ final line holds these counts: `aborted`, `would_abort`,
 `aliases_would_delete`, and `failed`. The command continues after a
 failed item. It names the key or upload ID of the failed item. It exits
 1 when any item failed.
+
+Item lines show a short stable `sha256:` hash of the key and upload ID
+by default, so a captured log cannot resolve a paste. Set
+`DAYFLY_LOG_RAW_PASTE_IDS=true` to show raw keys and upload IDs for
+debugging. The final count line does not change.
 
 **Concurrency risk.** The active-upload set is per process. A cleanup
 process cannot see an upload that a server process still drives. A short

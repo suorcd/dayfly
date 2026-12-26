@@ -67,6 +67,7 @@ fn cleanup_command(fake: &FakeS3) -> Command {
         "DAYFLY_SITE_NAME",
         "DAYFLY_CONTACT",
         "DAYFLY_AUP_URL",
+        "DAYFLY_LOG_RAW_PASTE_IDS",
         "DAYFLY_CONFIG",
         "RUST_LOG",
         "HOME",
@@ -168,6 +169,15 @@ fn assert_no_lifecycle_request(fake: &FakeS3) {
     );
 }
 
+fn short_hash(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(value.as_bytes());
+    format!(
+        "sha256:{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    )
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cleanup_dry_run_reports_without_changes() {
     let fake = FakeS3::start().await;
@@ -188,12 +198,20 @@ async fn cleanup_dry_run_reports_without_changes() {
         "the dry-run counts must be machine-usable: {stdout}"
     );
     assert!(
-        stdout.contains("upload_id=upload-stale"),
-        "the stale upload ID must be named: {stdout}"
+        stdout.contains(&format!("upload_id={}", short_hash("upload-stale"))),
+        "the stale upload ID must be redacted: {stdout}"
     );
     assert!(
-        stdout.contains(EXPIRED_PASTE_KEY),
-        "the expired paste key must be named: {stdout}"
+        !stdout.contains("upload_id=upload-stale"),
+        "the raw upload ID must not appear by default: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("key={}", short_hash(EXPIRED_PASTE_KEY))),
+        "the expired paste key must be hashed: {stdout}"
+    );
+    assert!(
+        !stdout.contains(EXPIRED_PASTE_KEY),
+        "the raw paste key must not appear by default: {stdout}"
     );
 
     assert_eq!(
@@ -304,12 +322,16 @@ async fn cleanup_failure_names_the_item_and_exits_nonzero() {
         "the failure count must be machine-usable: {stdout}"
     );
     assert!(
-        stdout.contains("upload_id=upload-bad"),
-        "the failed upload ID must be named: {stdout}"
+        stdout.contains(&format!("upload_id={}", short_hash("upload-bad"))),
+        "the failed upload ID must be redacted: {stdout}"
     );
     assert!(
-        stdout.contains(bad_paste),
-        "the failed paste key must be named: {stdout}"
+        stdout.contains(&format!("key={}", short_hash(bad_paste))),
+        "the failed paste key must be hashed: {stdout}"
+    );
+    assert!(
+        !stdout.contains("upload_id=upload-bad") && !stdout.contains(bad_paste),
+        "the raw failed item must not appear by default: {stdout}"
     );
     assert!(
         stdout.contains("aborted=1") && stdout.contains("pastes_deleted=1"),
@@ -325,5 +347,39 @@ async fn cleanup_failure_names_the_item_and_exits_nonzero() {
     assert!(
         stderr.contains("cleanup failed"),
         "the exit reason must be reported: {stderr}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_raw_output_requires_the_opt_in() {
+    let fake = FakeS3::start().await;
+    seed_cleanup_bucket(&fake);
+
+    let mut command = cleanup_command(&fake);
+    command
+        .arg("cleanup")
+        .arg("--dry-run")
+        .env("DAYFLY_LOG_RAW_PASTE_IDS", "true");
+    let output = command.output().expect("dayfly cleanup must run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the raw dry run must exit zero: {stderr}\n{stdout}"
+    );
+    assert!(
+        stdout.contains("upload_id=upload-stale"),
+        "the opt-in must restore the raw upload ID: {stdout}"
+    );
+    assert!(
+        stdout.contains(EXPIRED_PASTE_KEY),
+        "the opt-in must restore the raw paste key: {stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "cleanup: dry_run=true aborted=0 would_abort=1 pastes_deleted=0 \
+             pastes_would_delete=1 aliases_deleted=0 aliases_would_delete=2 failed=0"
+        ),
+        "the summary line must stay unchanged: {stdout}"
     );
 }
