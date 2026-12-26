@@ -1029,11 +1029,19 @@ fn build_search_preview(
         preview.extend_from_slice(line.text);
         offset += line.text.len();
     }
-    if preview.len() > MAX_SEARCH_PREVIEW_BYTES {
-        preview.truncate(MAX_SEARCH_PREVIEW_BYTES);
-        ranges.retain(|(_, end)| *end <= MAX_SEARCH_PREVIEW_BYTES);
+    let preview = String::from_utf8_lossy(&preview);
+    let mut text = preview.into_owned();
+    if text.len() > MAX_SEARCH_PREVIEW_BYTES {
+        let cut = text
+            .char_indices()
+            .map(|(index, ch)| index + ch.len_utf8())
+            .take_while(|end| *end <= MAX_SEARCH_PREVIEW_BYTES)
+            .last()
+            .unwrap_or(0);
+        text.truncate(cut);
     }
-    (String::from_utf8_lossy(&preview).to_string(), ranges)
+    ranges.retain(|(_, end)| *end <= text.len());
+    (text, ranges)
 }
 
 /// Result of one append. `meta` describes the whole paste after the
@@ -1547,14 +1555,10 @@ pub fn offset_limit_window(offset: u64, limit: Option<u64>, size: u64) -> Option
 /// Longest valid UTF-8 prefix of `bytes`. Used when a byte range cuts a
 /// multi-byte character at the end; the caller reports truncation.
 pub fn valid_utf8_prefix(bytes: &[u8]) -> &str {
-    let mut end = bytes.len();
-    while end > 0 {
-        if let Ok(s) = std::str::from_utf8(&bytes[..end]) {
-            return s;
-        }
-        end -= 1;
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or(""),
     }
-    ""
 }
 
 fn encode_filename(filename: &str) -> String {
@@ -4452,6 +4456,15 @@ impl Store {
     ) -> Result<TextSlice, StoreError> {
         let meta = self.head_metadata(id).await?;
         Self::check_not_expired(&meta)?;
+        self.fetch_text_with_meta(&meta, offset, limit).await
+    }
+
+    async fn fetch_text_with_meta(
+        &self,
+        meta: &PasteMetadata,
+        offset: u64,
+        limit: Option<u64>,
+    ) -> Result<TextSlice, StoreError> {
         let limit = Some(
             limit
                 .unwrap_or(MAX_FETCH_TEXT_BYTES)
@@ -4563,25 +4576,24 @@ impl Store {
             }
         }
         let complete = extended_end == total || bytes.last() == Some(&b'\n');
-        let mut lines = split_search_lines(&bytes, base);
-        if !complete {
-            lines.pop();
-        }
+        let lines = split_search_lines(&bytes, base);
+        let partial_last_line = !complete;
         let preceding = prefix_newlines.min(context_lines as u64) as usize;
         let mut hits = Vec::new();
         let mut next_offset = (scan_end < total).then_some(scan_end);
         'lines: for (index, line) in lines.iter().enumerate().skip(preceding) {
             let cursor = after.saturating_sub(line.start) as usize;
+            let boundary_line = partial_last_line && index + 1 == lines.len();
             for found in re.find_iter(line.text) {
                 let offset = line.start + found.start() as u64;
                 let match_end = line.start + found.end() as u64;
-                // A match can start in the previous window and finish in this one.
-                if found.start() < cursor
-                    && (found.end() <= cursor
-                        || re
-                            .find_at(&line.text[..cursor], found.start())
-                            .is_some_and(|old| old.start() == found.start()))
-                {
+                // A match touching the artificial end of a partial line may
+                // be extended by the next read; defer it.
+                if boundary_line && found.end() == line.text.len() {
+                    continue;
+                }
+                // A match wholly before the cursor was already reported.
+                if found.start() < cursor && found.end() <= cursor {
                     continue;
                 }
                 // Leave a boundary match for the next page so it is reported
@@ -4641,9 +4653,9 @@ impl Store {
         }
         let capped = start > requested_start;
         let mut slice = self
-            .fetch_text(id, start, Some(tail_bytes.min(MAX_FETCH_TEXT_BYTES)))
+            .fetch_text_with_meta(&meta, start, Some(tail_bytes.min(MAX_FETCH_TEXT_BYTES)))
             .await?;
-        slice.truncated = capped;
+        slice.truncated |= capped;
         slice.offset = capped.then_some(start);
         Ok(slice)
     }
@@ -4672,7 +4684,7 @@ impl Store {
         let (start, end) = self
             .line_range_offsets(&meta.plan(), meta.size, line_start, line_end)
             .await?;
-        self.fetch_text(id, start, Some(end.saturating_sub(start)))
+        self.fetch_text_with_meta(&meta, start, Some(end.saturating_sub(start)))
             .await
     }
 
