@@ -63,7 +63,6 @@ impl std::error::Error for LocalFsError {
 /// check. A symlink that stays inside the root is allowed: the
 /// descriptor pins the file it opened.
 pub fn open_read_under_root(root: &Path, path: &Path) -> Result<File, LocalFsError> {
-    let canon_root = root.canonicalize()?;
     let file = File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(LocalFsError::Io(io::Error::new(
@@ -71,7 +70,7 @@ pub fn open_read_under_root(root: &Path, path: &Path) -> Result<File, LocalFsErr
             format!("not a regular file: {}", path.display()),
         )));
     }
-    verify_under_root(&file, &canon_root)?;
+    verify_under_root(&file, root)?;
     Ok(file)
 }
 
@@ -148,9 +147,8 @@ impl TempDest {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
         if let Some(root) = root {
-            let canon_root = root.canonicalize()?;
             let dir = open_dir(&parent)?;
-            verify_under_root(&dir, &canon_root)?;
+            verify_under_root(&dir, root)?;
             for _ in 0..8 {
                 let tmp_name = temp_name(dest)?;
                 match create_in_dir(&dir, &tmp_name) {
@@ -327,6 +325,49 @@ mod tests {
             .permissions()
             .mode()
             & 0o777
+    }
+
+    #[test]
+    fn a_swapped_root_symlink_cannot_move_reads_outside_the_pinned_root() {
+        let root = test_dir("read-root-swap");
+        let outside = test_dir("read-root-swap-outside");
+        std::fs::write(outside.join("secret.txt"), b"secret").expect("test file must be writable");
+        let pinned = rooted(&root);
+        std::fs::rename(&root, root.with_extension("moved"))
+            .expect("the root directory must be movable");
+        let moved = root.with_extension("moved");
+        std::os::unix::fs::symlink(&outside, &root).expect("root symlink must be creatable");
+
+        match open_read_under_root(&pinned, &root.join("secret.txt")) {
+            Err(LocalFsError::OutsideRoot) => {}
+            other => panic!("a swapped root symlink must not escape, got {other:?}"),
+        }
+        let _ = std::fs::remove_file(&root);
+        let _ = std::fs::remove_dir_all(&moved);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_swapped_root_symlink_cannot_move_writes_outside_the_pinned_root() {
+        let root = test_dir("write-root-swap");
+        let outside = test_dir("write-root-swap-outside");
+        let pinned = rooted(&root);
+        std::fs::rename(&root, root.with_extension("moved"))
+            .expect("the root directory must be movable");
+        let moved = root.with_extension("moved");
+        std::os::unix::fs::symlink(&outside, &root).expect("root symlink must be creatable");
+
+        match TempDest::create(Some(&pinned), &root.join("out.bin")) {
+            Err(LocalFsError::OutsideRoot) => {}
+            other => panic!("a swapped root symlink must not accept a write, got {other:?}"),
+        }
+        assert!(
+            !outside.join("out.bin").exists(),
+            "no file may appear outside the pinned root"
+        );
+        let _ = std::fs::remove_file(&root);
+        let _ = std::fs::remove_dir_all(&moved);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]
