@@ -471,7 +471,10 @@ no token. On an instance with no bearer token configured, no HTTP client
 can delete, append to, or change the expiry of such a paste. It stays
 readable until it expires. On an instance with a bearer token, only the
 bearer token can change it. The setting is not retroactive. A token for
-one paste cannot change another paste. The human create result page includes the
+one paste cannot change another paste. Paste-token control accepts a
+full dated ID or a word alias. A bare random ID does not verify a paste
+token, because that resolution would scan the bucket before the token
+check; use the full ID, the alias, or the bearer token. The human create result page includes the
 token in its delete form. The view page has a token field in its delete
 form. The delete form on each list row has no token field, so it needs
 the bearer token or a proxy that authenticates.
@@ -948,7 +951,8 @@ When `DAYFLY_PASTE_TOKENS` is on, `store_text` and `store_file` return
 `paste_token` argument. A configured bearer token is checked by the
 HTTP transport before the MCP call, so the paste token is optional in
 that case. With no bearer token, those three tools require the paste
-token.
+token and a full dated ID or a word alias; a bare ID does not verify a
+paste token.
 
 `fetch_text` returns at most 8 MiB per call. Use `offset` and `limit`
 to page through a larger paste. The response reports `total_bytes` and

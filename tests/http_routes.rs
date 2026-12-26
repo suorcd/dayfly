@@ -4311,6 +4311,76 @@ async fn discovery_files_serve_text_without_auth_and_404_when_unset() {
 }
 
 #[tokio::test]
+async fn paste_token_control_rejects_a_bare_id_without_a_bucket_scan() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.paste_tokens = true;
+    let store = Store::from_config(config)
+        .await
+        .expect("the token store must build");
+    let stored = store
+        .store_text(b"alias token", None, None, None)
+        .await
+        .expect("the paste must store");
+    let words = stored.words.clone().expect("the paste must have a word alias");
+    let token = stored
+        .paste_token
+        .clone()
+        .expect("the paste must have a token");
+    let key = stored.key.clone();
+    assert_eq!(
+        dayfly::store::normalize_words("bare-paste-id"),
+        None,
+        "the bare ID must not be a word alias"
+    );
+    let before_direct = fake.requests().len();
+    assert!(
+        !store
+            .verify_paste_token("bare-paste-id", &"0".repeat(32))
+            .await
+    );
+    assert_eq!(
+        fake.requests().len(),
+        before_direct,
+        "a direct bare-ID token check must not scan"
+    );
+    let app = common::app(store);
+    let requests_before = fake.requests().len();
+
+    let request = common::request(
+        "DELETE",
+        "/v1/pastes/bare-paste-id",
+        &[("x-paste-token", "0".repeat(32))],
+        Vec::new(),
+    );
+    let (status, _, _) = common::send(&app, request).await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let new_requests = &fake.requests()[requests_before..];
+    assert!(
+        new_requests.is_empty(),
+        "a bare ID with a wrong paste token must not scan the bucket: {new_requests:?}"
+    );
+
+    let request = common::request(
+        "DELETE",
+        &format!("/v1/pastes/{words}"),
+        &[("x-paste-token", token)],
+        Vec::new(),
+    );
+    let (status, _, _) = common::send(&app, request).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "a word alias with a valid paste token must still delete"
+    );
+    assert!(
+        fake.object(&key).is_none(),
+        "the alias delete must remove the paste"
+    );
+}
+
+#[tokio::test]
 async fn paste_tokens_authorize_delete_and_patch_without_a_bearer() {
     let fake = FakeS3::start().await;
     let mut config = fake.config();

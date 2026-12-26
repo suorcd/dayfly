@@ -3848,10 +3848,18 @@ impl Store {
 
     /// True when `token` matches the stored SHA-256 for `id`.
     ///
-    /// A missing paste, a paste without a token, or an S3 error returns
-    /// false. The caller decides the HTTP status. This method never
-    /// returns or logs the stored hash.
+    /// Paste-token control accepts a full dated ID or a word alias. A
+    /// bare ID is rejected before any S3 call, because resolving it would
+    /// scan the bucket for an unauthenticated caller. A missing paste, a
+    /// paste without a token, or an S3 error returns false. The caller
+    /// decides the HTTP status. This method never returns or logs the
+    /// stored hash.
     pub async fn verify_paste_token(&self, id: &str, token: &str) -> bool {
+        let stripped = id.strip_prefix("pastes/").unwrap_or(id);
+        let full_id = stripped.contains('/');
+        if !full_id && self.normalize_alias(id).is_none() {
+            return false;
+        }
         let Ok(key) = self.resolve_key(id).await else {
             return false;
         };
