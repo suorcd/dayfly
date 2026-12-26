@@ -984,7 +984,9 @@ sets `truncated` to true, and reports `offset` for the earlier bytes.
 
 `store_file` and `fetch_file` are subject to the transport rule in the
 Access model section: the HTTP transport refuses them until
-`DAYFLY_MCP_LOCAL_ROOT` sets a directory.
+`DAYFLY_MCP_LOCAL_ROOT` sets a directory. `fetch_file` creates the
+destination with mode `0600`. When the destination exists, the rename
+replaces it with mode `0600`.
 
 ## Local development
 

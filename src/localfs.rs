@@ -10,7 +10,9 @@
 //! A download writes a temporary file next to its destination and
 //! renames it onto the destination only after a successful flush. A
 //! failed download leaves no partial file, and an existing destination
-//! is never truncated before the download succeeds.
+//! is never truncated before the download succeeds. The temporary file
+//! has mode 0600, so a new or replaced destination is readable only by
+//! the owner.
 
 use std::ffi::{CString, OsStr};
 use std::fs::File;
@@ -179,6 +181,7 @@ impl TempDest {
             match std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
+                .mode(0o600)
                 .open(&tmp_path)
             {
                 Ok(file) => {
@@ -266,7 +269,7 @@ fn create_in_dir(dir: &File, name: &str) -> io::Result<File> {
             dir.as_raw_fd(),
             cname.as_ptr(),
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o666,
+            0o600,
         )
     };
     if fd < 0 {
@@ -315,6 +318,15 @@ mod tests {
 
     fn rooted(dir: &Path) -> PathBuf {
         dir.canonicalize().expect("test root must canonicalize")
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .expect("metadata must be readable")
+            .permissions()
+            .mode()
+            & 0o777
     }
 
     #[test]
@@ -430,6 +442,76 @@ mod tests {
             .collect();
         assert_eq!(leftovers, vec![std::ffi::OsString::from("out.bin")]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temp_dest_new_file_has_owner_only_mode() {
+        let dir = test_dir("new-mode");
+        let dest = dir.join("out.bin");
+        let (mut file, guard) = TempDest::create(None, &dest).expect("temp file must be creatable");
+        file.write_all(b"new").expect("temp file must be writable");
+        drop(file);
+        guard.commit().expect("commit must rename");
+        assert_eq!(
+            mode_of(&dest),
+            0o600,
+            "a new download must be readable only by the owner"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let root = test_dir("new-mode-root");
+        let dest = root.join("out.bin");
+        let (mut file, guard) =
+            TempDest::create(Some(&rooted(&root)), &dest).expect("temp file must be creatable");
+        file.write_all(b"new").expect("temp file must be writable");
+        drop(file);
+        guard.commit().expect("commit must rename");
+        assert_eq!(
+            mode_of(&dest),
+            0o600,
+            "a new rooted download must be readable only by the owner"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn temp_dest_commit_preserves_existing_file_mode() {
+        let dir = test_dir("existing-mode");
+        let dest = dir.join("out.bin");
+        std::fs::write(&dest, b"old").expect("destination must be writable");
+        set_file_mode(&dest, 0o600);
+        let (mut file, guard) = TempDest::create(None, &dest).expect("temp file must be creatable");
+        file.write_all(b"new").expect("temp file must be writable");
+        drop(file);
+        guard.commit().expect("commit must rename");
+        assert_eq!(
+            mode_of(&dest),
+            0o600,
+            "replacing a destination must keep its mode"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let root = test_dir("existing-mode-root");
+        let dest = root.join("out.bin");
+        std::fs::write(&dest, b"old").expect("destination must be writable");
+        set_file_mode(&dest, 0o600);
+        let (mut file, guard) =
+            TempDest::create(Some(&rooted(&root)), &dest).expect("temp file must be creatable");
+        file.write_all(b"new").expect("temp file must be writable");
+        drop(file);
+        guard.commit().expect("commit must rename");
+        assert_eq!(
+            mode_of(&dest),
+            0o600,
+            "replacing a rooted destination must keep its mode"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn set_file_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("file mode must be settable");
     }
 
     #[test]
