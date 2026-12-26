@@ -2109,7 +2109,10 @@ work in order:
    base object. It deletes each expired paste through the normal delete
    path. That path removes the base object, its segments, and a matching
    alias.
-3. It lists the `words/` prefix. It deletes each alias object with a past
+3. It deletes segment objects whose base paste is not in the listing. It
+   checks the base key with HeadObject first. A missing base deletes the
+   segment. Another S3 error keeps the segment and records a failure.
+4. It lists the `words/` prefix. It deletes each alias object with a past
    `expires-at` value.
 
 The command does not read or need a bucket lifecycle rule. The command
@@ -2123,10 +2126,10 @@ dayfly cleanup
 `--dry-run` prints the same item lines and counts, but changes nothing.
 Live output prints one line per item and a final `cleanup:` line. The
 final line holds these counts: `aborted`, `would_abort`,
-`pastes_deleted`, `pastes_would_delete`, `aliases_deleted`,
-`aliases_would_delete`, and `failed`. The command continues after a
-failed item. It names the key or upload ID of the failed item. It exits
-1 when any item failed.
+`pastes_deleted`, `pastes_would_delete`, `segments_deleted`,
+`segments_would_delete`, `aliases_deleted`, `aliases_would_delete`, and
+`failed`. The command continues after a failed item. It names the key or
+upload ID of the failed item. It exits 1 when any item failed.
 
 Item lines show a short stable `sha256:` hash of the key and upload ID
 by default, so a captured log cannot resolve a paste. Set

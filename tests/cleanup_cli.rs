@@ -193,7 +193,8 @@ async fn cleanup_dry_run_reports_without_changes() {
     assert!(
         stdout.contains(
             "cleanup: dry_run=true aborted=0 would_abort=1 pastes_deleted=0 \
-             pastes_would_delete=1 aliases_deleted=0 aliases_would_delete=2 failed=0"
+             pastes_would_delete=1 segments_deleted=0 segments_would_delete=0 \
+             aliases_deleted=0 aliases_would_delete=2 failed=0"
         ),
         "the dry-run counts must be machine-usable: {stdout}"
     );
@@ -252,7 +253,8 @@ async fn cleanup_deletes_stale_uploads_and_expired_objects() {
     assert!(
         stdout.contains(
             "cleanup: dry_run=false aborted=1 would_abort=0 pastes_deleted=1 \
-             pastes_would_delete=0 aliases_deleted=1 aliases_would_delete=0 failed=0"
+             pastes_would_delete=0 segments_deleted=0 segments_would_delete=0 \
+             aliases_deleted=1 aliases_would_delete=0 failed=0"
         ),
         "the live counts must be machine-usable: {stdout}"
     );
@@ -378,8 +380,73 @@ async fn cleanup_raw_output_requires_the_opt_in() {
     assert!(
         stdout.contains(
             "cleanup: dry_run=true aborted=0 would_abort=1 pastes_deleted=0 \
-             pastes_would_delete=1 aliases_deleted=0 aliases_would_delete=2 failed=0"
+             pastes_would_delete=1 segments_deleted=0 segments_would_delete=0 \
+             aliases_deleted=0 aliases_would_delete=2 failed=0"
         ),
         "the summary line must stay unchanged: {stdout}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_reports_and_removes_orphan_segments() {
+    let fake = FakeS3::start().await;
+    let future = (Utc::now() + ChronoDuration::hours(2)).to_rfc3339();
+    let live = "pastes/2999-01-01/live";
+    let live_segment = "pastes/2999-01-01/live/00000000000000000000-live000001";
+    let orphan = "pastes/2020-01-01/orphaned/00000000000000000000-orphan0001";
+    fake.seed(
+        live,
+        b"live",
+        "text/plain",
+        &[("expires-at", future.as_str())],
+    );
+    fake.seed(live_segment, b"live segment", "text/plain", &[]);
+    fake.seed(orphan, b"orphan segment", "text/plain", &[]);
+
+    let output = run_cleanup(&fake, true);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "the dry run must exit zero: {stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "cleanup: dry_run=true aborted=0 would_abort=0 pastes_deleted=0 \
+             pastes_would_delete=0 segments_deleted=0 segments_would_delete=1 \
+             aliases_deleted=0 aliases_would_delete=0 failed=0"
+        ),
+        "the orphan segment count must be machine-readable: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("segment key={} would-delete", short_hash(orphan))),
+        "the orphan segment must be named by its hash: {stdout}"
+    );
+    assert!(
+        !stdout.contains(orphan),
+        "the raw key must stay hidden: {stdout}"
+    );
+    assert!(
+        fake.object(orphan).is_some(),
+        "the dry run must keep the segment"
+    );
+    assert!(fake.object(live_segment).is_some());
+
+    let output = run_cleanup(&fake, false);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "the live pass must exit zero: {stdout}"
+    );
+    assert!(
+        stdout.contains("segments_deleted=1 segments_would_delete=0"),
+        "the live count must report the removed segment: {stdout}"
+    );
+    assert!(
+        fake.object(orphan).is_none(),
+        "the live pass must remove the orphan segment"
+    );
+    assert!(
+        fake.object(live).is_some() && fake.object(live_segment).is_some(),
+        "the live paste and its segment must stay"
     );
 }

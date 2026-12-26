@@ -510,6 +510,19 @@ fn print_cleanup_report(report: &CleanupReport, dry_run: bool, log_raw: bool) {
             failure.message
         );
     }
+    for key in &report.segments_deleted {
+        println!("segment key={} deleted", value(key));
+    }
+    for key in &report.segments_would_delete {
+        println!("segment key={} would-delete", value(key));
+    }
+    for failure in &report.segments_failed {
+        println!(
+            "segment key={} failed: {}",
+            value(&failure.key),
+            failure.message
+        );
+    }
     for key in &report.aliases_deleted {
         println!("alias key={} deleted", value(key));
     }
@@ -525,12 +538,14 @@ fn print_cleanup_report(report: &CleanupReport, dry_run: bool, log_raw: bool) {
     }
     println!(
         "cleanup: dry_run={dry_run} aborted={} would_abort={} \
-         pastes_deleted={} pastes_would_delete={} aliases_deleted={} \
-         aliases_would_delete={} failed={}",
+         pastes_deleted={} pastes_would_delete={} segments_deleted={} \
+         segments_would_delete={} aliases_deleted={} aliases_would_delete={} failed={}",
         report.multipart.aborted.len(),
         report.multipart.would_abort.len(),
         report.pastes_deleted.len(),
         report.pastes_would_delete.len(),
+        report.segments_deleted.len(),
+        report.segments_would_delete.len(),
         report.aliases_deleted.len(),
         report.aliases_would_delete.len(),
         report.failed()

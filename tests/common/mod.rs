@@ -1056,16 +1056,6 @@ fn get_object(
             );
         }
     }
-    let Some(object) = state.objects.get(&key) else {
-        if is_head {
-            return (StatusCode::NOT_FOUND, HeaderMap::new(), Body::empty()).into_response();
-        }
-        return s3_error(
-            StatusCode::NOT_FOUND,
-            "NoSuchKey",
-            "the object does not exist",
-        );
-    };
     if is_head && state.fail_head_keys.contains(&key) {
         return (StatusCode::NOT_FOUND, HeaderMap::new(), Body::empty()).into_response();
     }
@@ -1078,6 +1068,16 @@ fn get_object(
             return s3_error(*status, code, "injected HeadObject failure");
         }
     }
+    let Some(object) = state.objects.get(&key) else {
+        if is_head {
+            return (StatusCode::NOT_FOUND, HeaderMap::new(), Body::empty()).into_response();
+        }
+        return s3_error(
+            StatusCode::NOT_FOUND,
+            "NoSuchKey",
+            "the object does not exist",
+        );
+    };
     let reported_size = if is_head {
         state
             .reported_sizes

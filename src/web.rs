@@ -1664,9 +1664,7 @@ async fn list_handler(
                 )
             })
             .unwrap_or_default();
-        format!(
-            "<p class=\"muted pagination\">More pastes exist beyond this page.{link}</p>"
-        )
+        format!("<p class=\"muted pagination\">More pastes exist beyond this page.{link}</p>")
     } else {
         String::new()
     };
