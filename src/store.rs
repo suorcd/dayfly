@@ -572,11 +572,11 @@ pub(crate) fn redact_paste_id(id: &str) -> String {
     )
 }
 
-/// A paste ID, key, or alias as it may appear in a log line: the raw
-/// value only when the operator opted in with
+/// A paste ID, key, alias, or upload ID as it may appear in a log line
+/// or cleanup output: the raw value only when the operator opted in with
 /// `DAYFLY_LOG_RAW_PASTE_IDS`, else the short hash from
 /// [`redact_paste_id`].
-pub(crate) fn log_paste_id(id: &str, log_raw: bool) -> String {
+pub fn log_paste_id(id: &str, log_raw: bool) -> String {
     if log_raw {
         id.to_string()
     } else {

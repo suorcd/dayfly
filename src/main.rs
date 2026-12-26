@@ -34,7 +34,7 @@ use dayfly::http::AppState;
 use dayfly::mcp;
 use dayfly::metrics::Metrics;
 use dayfly::reload;
-use dayfly::store::{CleanupOptions, CleanupReport, Store, StoreHandle};
+use dayfly::store::{log_paste_id, CleanupOptions, CleanupReport, Store, StoreHandle};
 
 #[derive(Parser)]
 #[command(
@@ -470,42 +470,58 @@ fn maybe_spawn_cleanup_loop(handle: StoreHandle, metrics: Option<Arc<Metrics>>, 
 }
 
 /// Print one line per cleanup item and a final count line.
-fn print_cleanup_report(report: &CleanupReport, dry_run: bool) {
+///
+/// Item lines hash keys and upload IDs by default. The operator can set
+/// `DAYFLY_LOG_RAW_PASTE_IDS` to show the raw values.
+fn print_cleanup_report(report: &CleanupReport, dry_run: bool, log_raw: bool) {
+    let value = |item: &str| log_paste_id(item, log_raw);
     for item in &report.multipart.aborted {
         println!(
             "multipart upload_id={} key={} aborted",
-            item.upload_id, item.key
+            value(&item.upload_id),
+            value(&item.key)
         );
     }
     for item in &report.multipart.would_abort {
         println!(
             "multipart upload_id={} key={} would-abort",
-            item.upload_id, item.key
+            value(&item.upload_id),
+            value(&item.key)
         );
     }
     for failure in &report.multipart.failed {
         println!(
             "multipart upload_id={} key={} failed: {}",
-            failure.upload_id, failure.key, failure.message
+            value(&failure.upload_id),
+            value(&failure.key),
+            failure.message
         );
     }
     for key in &report.pastes_deleted {
-        println!("paste key={key} deleted");
+        println!("paste key={} deleted", value(key));
     }
     for key in &report.pastes_would_delete {
-        println!("paste key={key} would-delete");
+        println!("paste key={} would-delete", value(key));
     }
     for failure in &report.pastes_failed {
-        println!("paste key={} failed: {}", failure.key, failure.message);
+        println!(
+            "paste key={} failed: {}",
+            value(&failure.key),
+            failure.message
+        );
     }
     for key in &report.aliases_deleted {
-        println!("alias key={key} deleted");
+        println!("alias key={} deleted", value(key));
     }
     for key in &report.aliases_would_delete {
-        println!("alias key={key} would-delete");
+        println!("alias key={} would-delete", value(key));
     }
     for failure in &report.aliases_failed {
-        println!("alias key={} failed: {}", failure.key, failure.message);
+        println!(
+            "alias key={} failed: {}",
+            value(&failure.key),
+            failure.message
+        );
     }
     println!(
         "cleanup: dry_run={dry_run} aborted={} would_abort={} \
@@ -699,7 +715,7 @@ async fn main() -> anyhow::Result<()> {
                 multipart_older_than: Duration::from_secs(config.multipart_abort_after_seconds),
             };
             let report = store.cleanup(options).await?;
-            print_cleanup_report(&report, dry_run);
+            print_cleanup_report(&report, dry_run, store.config.log_raw_paste_ids);
             if report.failed() > 0 {
                 anyhow::bail!("cleanup failed: {} item(s) failed", report.failed());
             }
