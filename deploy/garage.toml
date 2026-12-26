@@ -1,5 +1,5 @@
 # Single-node Garage config for the compose path.
-# Values follow the Garage v2.5 compose guide.
+# Values follow the Garage v2.6 compose guide.
 # s3_region must match S3_REGION in dayfly.env ("garage").
 # rpc_secret and admin_token come from deploy/garage.env as
 # GARAGE_RPC_SECRET and GARAGE_ADMIN_TOKEN. Do not put secrets here.
