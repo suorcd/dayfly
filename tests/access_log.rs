@@ -182,6 +182,33 @@ fn a_successful_request_writes_one_access_line() {
 }
 
 #[test]
+fn the_access_log_keeps_a_custom_http_method() {
+    let (status, output) = with_log_capture(async |buffer| {
+        let fake = FakeS3::start().await;
+        let app = app_with_exposure(&fake, true).await;
+        let mut request = Request::builder()
+            .method("BREW")
+            .uri("/v1/pastes")
+            .body(Body::empty())
+            .expect("request must build");
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                1234,
+            ))));
+        run_request(app, request, buffer).await
+    });
+
+    assert_eq!(status, 405, "the custom method must not match a route");
+    let line = access_line(&output);
+    assert!(
+        line.contains("method=BREW"),
+        "the access line must carry the actual method: {line}"
+    );
+}
+
+#[test]
 fn a_json_access_line_has_stable_fields() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

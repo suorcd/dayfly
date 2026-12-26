@@ -143,6 +143,59 @@ async fn a_request_is_counted_with_method_route_and_status() {
 }
 
 #[tokio::test]
+async fn custom_http_methods_use_the_other_metric_label() {
+    let (state, _fake) = state_with_metrics(&["10.0.0.0/8"]).await;
+    let api = dayfly::http::app_router(state.clone());
+    for method in ["GET", "BREW", "PROPFIND"] {
+        let mut request = Request::builder()
+            .method(method)
+            .uri("/v1/pastes")
+            .body(Body::empty())
+            .expect("request must build");
+        request
+            .extensions_mut()
+            .insert(ConnectInfo("10.1.2.3:1234".parse::<SocketAddr>().unwrap()));
+        let response = api
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("router call must complete");
+        let _ = body_text(response).await;
+    }
+
+    let metrics = metrics_router(state);
+    let response = metrics
+        .oneshot(scrape("/metrics", "10.1.2.3:1234".parse().unwrap()))
+        .await
+        .expect("router call must complete");
+    let body = body_text(response).await;
+    assert!(
+        body.contains(
+            "dayfly_http_requests_total{method=\"GET\",route=\"/v1/pastes\",status=\"200\"} 1"
+        ),
+        "the standard method must keep its label: {body}"
+    );
+    assert!(
+        !body.contains("method=\"BREW\"") && !body.contains("method=\"PROPFIND\""),
+        "a custom method must not become a metric label: {body}"
+    );
+    let other: Vec<&str> = body
+        .lines()
+        .filter(|line| line.starts_with("dayfly_http_requests_total{method=\"OTHER\""))
+        .collect();
+    assert_eq!(
+        other.len(),
+        1,
+        "both custom methods must share one series: {body}"
+    );
+    assert!(
+        other[0].ends_with(" 2"),
+        "both custom requests must count in that series: {}",
+        other[0]
+    );
+}
+
+#[tokio::test]
 async fn an_s3_request_is_counted() {
     let (state, _fake) = state_with_metrics(&["10.0.0.0/8"]).await;
     let api = dayfly::http::app_router(state.clone());
