@@ -3,8 +3,10 @@
 mod common;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{header, StatusCode};
 use chrono::{Duration, Utc};
@@ -2697,4 +2699,67 @@ async fn list_page_shows_truncation_notice_and_next_page_link() {
     );
     assert!(!next_page.contains("page-paste-0000"));
     assert!(!next_page.contains("More pastes exist beyond this page."));
+}
+
+#[tokio::test]
+async fn ui_form_auth_and_origin_checks_run_before_reading_the_body() {
+    let fake = FakeS3::start().await;
+    let config = common::config_with_token(fake.config(), "secret");
+    let app = common::app(
+        Store::from_config(config)
+            .await
+            .expect("the token store must build"),
+    );
+    for path in ["/ui/text", "/ui/delete"] {
+        let polled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&polled);
+        let body = Body::from_stream(futures::stream::poll_fn(move |_| {
+            flag.store(true, Ordering::SeqCst);
+            std::task::Poll::Pending::<Option<Result<bytes::Bytes, std::io::Error>>>
+        }));
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", TEST_HOST)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("content-length", "10")
+            .body(body)
+            .expect("request must build");
+        let (status, _, _) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            common::send(&app, request),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{path} must reject auth before reading the body"));
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        assert!(!polled.load(Ordering::SeqCst), "{path} polled the body");
+    }
+
+    let open = common::app(fake.store().await);
+    let polled = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&polled);
+    let body = Body::from_stream(futures::stream::poll_fn(move |_| {
+        flag.store(true, Ordering::SeqCst);
+        std::task::Poll::Pending::<Option<Result<bytes::Bytes, std::io::Error>>>
+    }));
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/ui/text")
+        .header("host", TEST_HOST)
+        .header("origin", "http://evil.example")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("content-length", "10")
+        .body(body)
+        .expect("request must build");
+    let (status, _, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        common::send(&open, request),
+    )
+    .await
+    .expect("a bad origin must be rejected before reading the body");
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(
+        !polled.load(Ordering::SeqCst),
+        "a bad origin polled the body"
+    );
 }
