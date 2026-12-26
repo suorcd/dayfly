@@ -311,11 +311,12 @@ pub struct Config {
     /// whole body, so a slow but steady 100 MB upload still fits inside
     /// [`Self::http_request_timeout_seconds`].
     pub http_body_read_timeout_seconds: u64,
-    /// Longest gap, in seconds, between two chunks of one response body.
+    /// Longest gap, in seconds, while fetching one response-body chunk.
     /// Zero disables the deadline. Default: 120.
     ///
-    /// A stalled download aborts its body stream. The gap is per chunk,
-    /// not the whole body.
+    /// The deadline wraps one S3 range fetch. It does not bound a
+    /// client that stops reading the socket; use a proxy or connection
+    /// write timeout for that.
     pub http_body_write_timeout_seconds: u64,
     /// Maximum HTTP requests in flight at once. Zero disables the cap.
     /// Default: 256.
@@ -339,9 +340,9 @@ pub struct Config {
     /// Zero disables the budget. Default: 0.
     ///
     /// The budget covers raw text upload buffers, append buffers,
-    /// URL-encoded text form bodies, and search reads. A request that
-    /// would pass the budget fails with 503 and code
-    /// `buffered_limit`.
+    /// URL-encoded and combined text form bodies, MCP request bodies,
+    /// and search reads. A request that would pass the budget fails
+    /// with 503 and code `buffered_limit`.
     pub http_max_buffered_bytes: u64,
     /// Longest time, in seconds, to open a connection to the S3
     /// endpoint. Must be positive. Default: 5.

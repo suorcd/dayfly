@@ -1377,9 +1377,10 @@ async fn download_response(
     // Stream back in 8 MiB range chunks: the server holds one chunk at
     // a time, never the whole paste. The plan is built once, so each
     // chunk maps to the base object or to the segment that holds it.
-    // A gap between chunks past the body-write deadline aborts the
+    // A stalled S3 range fetch past the body-write deadline ends the
     // body stream. The headers are already sent by then, so the client
-    // sees a truncated body and a closed connection, not a 408.
+    // sees a truncated body and a closed connection, not a 408. This
+    // does not bound a client that stops reading the socket.
     let body_write_timeout = store.config.http_body_write_timeout_seconds;
     let plan = meta.plan();
     let stream = futures::stream::unfold(
