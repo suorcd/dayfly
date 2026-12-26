@@ -5,7 +5,18 @@
 //!
 //! Labels use the route template, the method, and the status class. They
 //! never use a paste ID, an alias, a client address, or a query string,
-//! so the label cardinality stays bounded.
+//! so the label cardinality stays bounded. An unknown HTTP method maps
+//! to `OTHER` in the metric label.
+
+/// Map a client-supplied HTTP method to a bounded metric label.
+fn metric_method(method: &str) -> &str {
+    match method {
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "CONNECT" | "TRACE" => {
+            method
+        }
+        _ => "OTHER",
+    }
+}
 
 use std::time::Duration;
 
@@ -247,6 +258,7 @@ impl Metrics {
         response_bytes: u64,
     ) {
         let status = status.to_string();
+        let method = metric_method(method);
         self.http_requests
             .with_label_values(&[method, route, status.as_str()])
             .inc();

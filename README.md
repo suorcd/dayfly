@@ -839,7 +839,10 @@ The registry has `dayfly_build_info`, `dayfly_http_requests_total`,
 `dayfly_cleanup_pastes_deleted_total`,
 `dayfly_cleanup_aliases_deleted_total`, `dayfly_cleanup_failures_total`,
 `dayfly_cleanup_last_success_timestamp_seconds`, and the process metrics.
-Labels use the route template, not a paste ID or a client address.
+Labels use the route template, not a paste ID or a client address. The
+method label is one of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`,
+`OPTIONS`, `CONNECT`, `TRACE`, or `OTHER`. A custom method maps to
+`OTHER`; the access log keeps the actual method.
 Metrics are per process and reset on restart.
 
 `dayfly_cleanup_runs_total` counts the cleanup passes that the loop
