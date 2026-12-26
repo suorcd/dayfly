@@ -2587,12 +2587,7 @@ async fn list_page_shows_truncation_notice_and_next_page_link() {
     let valid = future_metadata(1);
     for index in 0..1001 {
         let key = format!("pastes/{today}/page-paste-{index:04}");
-        fake.seed(
-            &key,
-            b"x",
-            "text/plain",
-            &common::metadata_refs(&valid),
-        );
+        fake.seed(&key, b"x", "text/plain", &common::metadata_refs(&valid));
     }
     let app = common::app(fake.store().await);
 
@@ -2613,10 +2608,22 @@ async fn list_page_shows_truncation_notice_and_next_page_link() {
     let rest = &page[link_start + 6..];
     let link_end = rest.find('"').expect("the link must close");
     let href = rest[..link_end].replace("&amp;", "&");
-    assert!(href.contains("sort=size"), "the link must keep the sort: {href}");
-    assert!(href.contains("order=desc"), "the link must keep the order: {href}");
-    assert!(href.contains("after_date="), "the link must carry the cursor: {href}");
-    assert!(href.contains("after_key="), "the link must carry the cursor: {href}");
+    assert!(
+        href.contains("sort=size"),
+        "the link must keep the sort: {href}"
+    );
+    assert!(
+        href.contains("order=desc"),
+        "the link must keep the order: {href}"
+    );
+    assert!(
+        href.contains("after_date="),
+        "the link must carry the cursor: {href}"
+    );
+    assert!(
+        href.contains("after_key="),
+        "the link must carry the cursor: {href}"
+    );
     assert!(page.contains("page-paste-0000"));
     assert!(
         !page.contains("page-paste-1000"),

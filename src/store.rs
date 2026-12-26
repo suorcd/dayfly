@@ -22,7 +22,7 @@
 //!   append can shorten the expiry. S3 lifecycle deletion, if configured,
 //!   is only a day-rounded storage sweeper and may run after expiry.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::SeekFrom;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -1842,6 +1842,9 @@ pub struct CleanupReport {
     pub pastes_deleted: Vec<String>,
     pub pastes_would_delete: Vec<String>,
     pub pastes_failed: Vec<CleanupFailure>,
+    pub segments_deleted: Vec<String>,
+    pub segments_would_delete: Vec<String>,
+    pub segments_failed: Vec<CleanupFailure>,
     pub aliases_deleted: Vec<String>,
     pub aliases_would_delete: Vec<String>,
     pub aliases_failed: Vec<CleanupFailure>,
@@ -1850,7 +1853,10 @@ pub struct CleanupReport {
 impl CleanupReport {
     /// The number of items that the pass failed to change.
     pub fn failed(&self) -> usize {
-        self.multipart.failed.len() + self.pastes_failed.len() + self.aliases_failed.len()
+        self.multipart.failed.len()
+            + self.pastes_failed.len()
+            + self.segments_failed.len()
+            + self.aliases_failed.len()
     }
 }
 
@@ -2430,6 +2436,22 @@ impl Store {
                 Vec::new()
             }
         };
+        let mut base_keys: HashSet<String> = HashSet::new();
+        let mut segment_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for key in &paste_keys {
+            if is_paste_key(key) {
+                base_keys.insert(key.clone());
+                continue;
+            }
+            if let Some((base, _)) = key.rsplit_once('/') {
+                if is_paste_key(base) && parse_segment_key(base, key).is_some() {
+                    segment_groups
+                        .entry(base.to_string())
+                        .or_default()
+                        .push(key.clone());
+                }
+            }
+        }
         for key in paste_keys {
             if !is_paste_key(&key) {
                 continue;
@@ -2457,6 +2479,35 @@ impl Store {
                     key: key.clone(),
                     message: log_store_error(&error, self.config.log_raw_paste_ids),
                 }),
+            }
+        }
+        for (base, segments) in segment_groups {
+            if base_keys.contains(&base) {
+                continue;
+            }
+            match self.object_exists(&base).await {
+                Ok(true) => continue,
+                Err(error) => {
+                    report.segments_failed.push(CleanupFailure {
+                        key: base,
+                        message: log_store_error(&error, self.config.log_raw_paste_ids),
+                    });
+                    continue;
+                }
+                Ok(false) => {}
+            }
+            for key in segments {
+                if options.dry_run {
+                    report.segments_would_delete.push(key);
+                    continue;
+                }
+                match self.delete_object_key(&key).await {
+                    Ok(()) => report.segments_deleted.push(key),
+                    Err(error) => report.segments_failed.push(CleanupFailure {
+                        key,
+                        message: log_store_error(&error, self.config.log_raw_paste_ids),
+                    }),
+                }
             }
         }
         let alias_keys = match self.list_prefix_keys(ALIAS_PREFIX).await {
@@ -2555,6 +2606,26 @@ impl Store {
                 .and_then(|meta| meta.get("expires-at"))
                 .and_then(|value| parse_rfc3339(value))),
             Err(StoreError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// True when an object key exists. A missing key returns false; any
+    /// other S3 error returns an error.
+    async fn object_exists(&self, key: &str) -> Result<bool, StoreError> {
+        match s3_call!(
+            self.metrics,
+            "head_object",
+            self.client
+                .head_object()
+                .bucket(&self.bucket)
+                .key(key)
+                .send()
+        )
+        .map_err(|error| map_sdk_error(error, key, self.config.log_raw_paste_ids))
+        {
+            Ok(_) => Ok(true),
+            Err(StoreError::NotFound(_)) => Ok(false),
             Err(error) => Err(error),
         }
     }

@@ -6114,3 +6114,83 @@ async fn list_page_reports_scan_cap_with_resumable_cursor() {
     assert!(!second.truncated);
     assert!(second.next.is_none());
 }
+
+#[tokio::test]
+async fn cleanup_removes_only_orphan_segments() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let future = (Utc::now() + Duration::hours(2)).to_rfc3339();
+    let live = "pastes/2999-01-01/live";
+    let live_segment = "pastes/2999-01-01/live/00000000000000000000-live000001";
+    let orphan_segment = "pastes/2020-01-01/orphaned/00000000000000000000-orphan0001";
+    fake.seed(
+        live,
+        b"live",
+        "text/plain",
+        &[("expires-at", future.as_str())],
+    );
+    fake.seed(live_segment, b"segment", "text/plain", &[]);
+    fake.seed(orphan_segment, b"segment", "text/plain", &[]);
+
+    let dry_run = store
+        .cleanup(CleanupOptions {
+            dry_run: true,
+            multipart_older_than: std::time::Duration::from_secs(3_600),
+        })
+        .await
+        .expect("the dry-run cleanup must succeed");
+    assert_eq!(
+        dry_run.segments_would_delete,
+        vec![orphan_segment.to_string()]
+    );
+    assert!(dry_run.segments_deleted.is_empty());
+    assert_eq!(dry_run.failed(), 0);
+    assert!(fake.object(orphan_segment).is_some());
+    assert!(fake.object(live_segment).is_some());
+
+    let report = store
+        .cleanup(CleanupOptions {
+            dry_run: false,
+            multipart_older_than: std::time::Duration::from_secs(3_600),
+        })
+        .await
+        .expect("the live cleanup must succeed");
+    assert_eq!(report.segments_deleted, vec![orphan_segment.to_string()]);
+    assert!(report.segments_would_delete.is_empty());
+    assert_eq!(report.failed(), 0);
+    assert!(
+        fake.object(orphan_segment).is_none(),
+        "the orphan segment must be removed"
+    );
+    assert!(fake.object(live).is_some(), "the live base paste must stay");
+    assert!(
+        fake.object(live_segment).is_some(),
+        "the live segment must stay"
+    );
+}
+
+#[tokio::test]
+async fn cleanup_keeps_orphan_segments_when_the_base_head_fails() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let base = "pastes/2020-01-01/orphaned";
+    let segment = "pastes/2020-01-01/orphaned/00000000000000000000-orphan0001";
+    fake.seed(segment, b"segment", "text/plain", &[]);
+    fake.fail_head_with(base, StatusCode::FORBIDDEN, "AccessDenied");
+
+    let report = store
+        .cleanup(CleanupOptions {
+            dry_run: false,
+            multipart_older_than: std::time::Duration::from_secs(3_600),
+        })
+        .await
+        .expect("the cleanup must run");
+    assert!(report.segments_deleted.is_empty());
+    assert_eq!(report.segments_failed.len(), 1);
+    assert_eq!(report.segments_failed[0].key, base);
+    assert_eq!(report.failed(), 1);
+    assert!(
+        fake.object(segment).is_some(),
+        "a transient base head error must keep the segment"
+    );
+}

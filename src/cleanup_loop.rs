@@ -48,6 +48,13 @@ pub fn log_cleanup_report(report: &CleanupReport, log_raw: bool) {
             "cleanup paste delete failed"
         );
     }
+    for failure in &report.segments_failed {
+        tracing::warn!(
+            key = %log_paste_id(&failure.key, log_raw),
+            error = %failure.message,
+            "cleanup segment delete failed"
+        );
+    }
     for failure in &report.aliases_failed {
         tracing::warn!(
             key = %log_paste_id(&failure.key, log_raw),
@@ -56,11 +63,13 @@ pub fn log_cleanup_report(report: &CleanupReport, log_raw: bool) {
         );
     }
     tracing::info!(
-        "cleanup: dry_run=false aborted={} would_abort={} pastes_deleted={} pastes_would_delete={} aliases_deleted={} aliases_would_delete={} failed={}",
+        "cleanup: dry_run=false aborted={} would_abort={} pastes_deleted={} pastes_would_delete={} segments_deleted={} segments_would_delete={} aliases_deleted={} aliases_would_delete={} failed={}",
         report.multipart.aborted.len(),
         report.multipart.would_abort.len(),
         report.pastes_deleted.len(),
         report.pastes_would_delete.len(),
+        report.segments_deleted.len(),
+        report.segments_would_delete.len(),
         report.aliases_deleted.len(),
         report.aliases_would_delete.len(),
         report.failed()
