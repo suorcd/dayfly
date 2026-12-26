@@ -288,10 +288,11 @@ pub fn short_expiration_rules(rules: &[LifecycleRule], max_ttl_days: u32) -> Vec
         .iter()
         .filter(|rule| {
             rule.status() == &ExpirationStatus::Enabled
-                && rule
-                    .expiration()
-                    .and_then(|expiration| expiration.days())
-                    .is_some_and(|days| i64::from(days) <= i64::from(max_ttl_days))
+                && rule.expiration().is_some_and(|expiration| {
+                    expiration.days().is_some_and(|days| {
+                        i64::from(days) <= i64::from(max_ttl_days)
+                    }) || expiration.date().is_some()
+                })
                 && prefix_affects_dayfly(
                     rule.filter()
                         .and_then(|filter| filter.prefix())
@@ -486,6 +487,29 @@ mod tests {
         let short = short_expiration_rules(&rules, 3650);
         let ids: Vec<_> = short.iter().filter_map(|rule| rule.id()).collect();
         assert_eq!(ids, vec!["at-max"]);
+    }
+
+    #[test]
+    fn short_expiration_rules_flag_date_expirations() {
+        let rule = LifecycleRule::builder()
+            .id("by-date")
+            .status(ExpirationStatus::Enabled)
+            .filter(
+                LifecycleRuleFilter::builder()
+                    .prefix("pastes/".to_string())
+                    .build(),
+            )
+            .expiration(
+                LifecycleExpiration::builder()
+                    .date(aws_sdk_s3::primitives::DateTime::from_secs(1_893_456_000))
+                    .build(),
+            )
+            .build()
+            .expect("test rule must build");
+        let rules = [rule];
+        let short = short_expiration_rules(&rules, 3650);
+        let ids: Vec<_> = short.iter().filter_map(|rule| rule.id()).collect();
+        assert_eq!(ids, vec!["by-date"]);
     }
 
     #[test]
