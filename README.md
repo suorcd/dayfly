@@ -309,7 +309,9 @@ access can read the credentials and the server-local paths that
 transport, when that boundary is not acceptable.
 
 See [Public deployment](docs/public-deployment.md) for the full setting
-profile, proxy requirements, and the limits that remain.
+profile, proxy requirements, and the limits that remain. See
+[Acceptable use and content removal](docs/acceptable-use.md) for the
+takedown contact and removal process.
 
 Bucket privacy is **not** the same as securing the binary's own HTTP
 endpoint. The intended deployment is **private-network / localhost**.

@@ -77,6 +77,11 @@ public instance. Do not leave the list open.
 
 ## Proxy requirements
 
+A public instance also needs a takedown contact and an acceptable-use
+link. See [Acceptable use and content removal](acceptable-use.md). The
+contact appears in the human UI footer with `DAYFLY_CONTACT`, and
+`DAYFLY_AUP_URL` adds the acceptable-use link.
+
 - Terminate TLS at the proxy. The binary serves plain HTTP.
 - Set `client_max_body_size` at or above `DAYFLY_MAX_FILE_BYTES`, plus
   the form overhead.
