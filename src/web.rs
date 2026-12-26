@@ -446,6 +446,7 @@ fn page(
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    apply_ui_security_headers(&mut response);
     response
 }
 
@@ -553,6 +554,7 @@ fn html_escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
+        .replace('\r', "&#13;")
 }
 
 /// Truncate a filename in the middle and keep the extension.
@@ -1774,7 +1776,11 @@ fn text_preview_type(main: &str) -> bool {
     main.starts_with("text/")
         || matches!(
             main,
-            "application/json" | "application/xml" | "application/javascript" | "image/svg+xml"
+            "application/json"
+                | "application/xml"
+                | "application/xhtml+xml"
+                | "application/javascript"
+                | "image/svg+xml"
         )
 }
 
@@ -1860,7 +1866,7 @@ fn text_pre_view(text: &str, line_numbers: bool) -> String {
     if !line_numbers {
         return format!("<pre>{}</pre>", html_escape(text));
     }
-    let lines = text.bytes().filter(|byte| *byte == b'\n').count() + usize::from(!text.is_empty());
+    let lines = text.lines().count();
     if lines > MAX_NUMBERED_LINES {
         return format!("<pre>{}</pre>", html_escape(text));
     }
@@ -2021,7 +2027,7 @@ async fn view_bare(
 ///
 /// The human pages carry an inline style and script, so a broad
 /// `default-src` policy would break them. Keep the policy to framing.
-async fn deny_framing(mut response: Response) -> Response {
+fn apply_ui_security_headers(response: &mut Response) {
     response.headers_mut().insert(
         HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static("frame-ancestors 'none'"),
@@ -2034,6 +2040,11 @@ async fn deny_framing(mut response: Response) -> Response {
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
     );
+}
+
+async fn deny_framing(response: Response) -> Response {
+    let mut response = response;
+    apply_ui_security_headers(&mut response);
     response
 }
 
@@ -2666,6 +2677,26 @@ mod tests {
         let rendered = footer.render();
         assert!(!rendered.contains("<script>"));
         assert!(rendered.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn text_pre_view_preserves_cr_bytes_and_accepts_the_line_limit() {
+        let rendered = text_pre_view("a\r\nb\r\n", false);
+        assert!(
+            !rendered.contains('\r'),
+            "a raw CR would be normalized by the HTML parser: {rendered:?}"
+        );
+        assert!(rendered.contains("a&#13;\nb&#13;"), "got {rendered:?}");
+
+        let at_limit = "x\n".repeat(MAX_NUMBERED_LINES);
+        let numbered = text_pre_view(&at_limit, true);
+        assert!(numbered.contains("<pre class=\"numbered\">"));
+        assert_eq!(
+            numbered.matches("<span class=\"line\">").count(),
+            MAX_NUMBERED_LINES
+        );
+        let over_limit = "x\n".repeat(MAX_NUMBERED_LINES + 1);
+        assert!(!text_pre_view(&over_limit, true).contains("class=\"numbered\""));
     }
 
     #[test]

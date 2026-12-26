@@ -125,7 +125,7 @@ pub fn highlight_pre(text: &str, syntax: &SyntaxReference, line_numbers: bool) -
     if text.len() > MAX_HIGHLIGHT_BYTES {
         return None;
     }
-    let lines = text.bytes().filter(|byte| *byte == b'\n').count() + usize::from(!text.is_empty());
+    let lines = text.lines().count();
     if lines > MAX_HIGHLIGHT_LINES {
         return None;
     }
@@ -148,7 +148,7 @@ pub fn highlight_pre(text: &str, syntax: &SyntaxReference, line_numbers: bool) -
         out.push_str("</span>");
     }
     out.push_str("</pre>");
-    Some(out)
+    Some(out.replace('\r', "&#13;"))
 }
 
 #[cfg(test)]
@@ -173,6 +173,7 @@ mod tests {
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
+            .replace("&#13;", "\r")
             .replace("&amp;", "&")
     }
 
@@ -197,6 +198,27 @@ mod tests {
                 "textContent must equal the paste text, line_numbers={line_numbers}"
             );
         }
+    }
+
+    #[test]
+    fn highlight_preserves_cr_bytes_and_accepts_the_line_limit() {
+        let text = "fn main() {\r\nlet x = 1;\r\n}\r\n";
+        let html = highlight_pre(text, rust(), false).expect("the text must highlight");
+        assert!(
+            !html.contains('\r'),
+            "a raw CR would be normalized by the HTML parser: {html:?}"
+        );
+        assert_eq!(
+            text_content(&html),
+            text,
+            "CRLF textContent must match the source"
+        );
+
+        let at_limit = "x\n".repeat(MAX_HIGHLIGHT_LINES);
+        assert!(
+            highlight_pre(&at_limit, rust(), false).is_some(),
+            "exactly the maximum number of newline-terminated lines must fit"
+        );
     }
 
     #[test]
