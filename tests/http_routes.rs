@@ -4322,7 +4322,10 @@ async fn paste_token_control_rejects_a_bare_id_without_a_bucket_scan() {
         .store_text(b"alias token", None, None, None)
         .await
         .expect("the paste must store");
-    let words = stored.words.clone().expect("the paste must have a word alias");
+    let words = stored
+        .words
+        .clone()
+        .expect("the paste must have a word alias");
     let token = stored
         .paste_token
         .clone()

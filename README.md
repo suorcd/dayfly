@@ -1529,9 +1529,13 @@ and delete.
   guarantee.
 - Expiry: the alias inherits the paste `expires-at`. It does not
   extend the TTL. An expired or missing paste does not resolve through
-  its alias. An expired alias object is free to reuse, and a new paste
-  writes over it. An alias object without a valid `expires-at` value
-  stays taken.
+  its alias. An expired alias object stays taken until `dayfly cleanup`
+  or the bucket lifecycle rule deletes it. A new paste claims the key
+  only after the delete, so cleanup cannot remove a fresh alias. Two
+  cleanup passes, or cleanup and another writer that overwrites an
+  alias, can still race. Run one cleanup process per bucket and one
+  writer per bucket for a strict guarantee. An alias object without a
+  valid `expires-at` value stays taken.
 - Delete: delete by ID or by alias. Either form removes the base
   object, every segment, and the alias object when the alias still
   points to that paste. A phrase that another store has rebound is left

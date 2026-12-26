@@ -2576,8 +2576,9 @@ impl Store {
 
     /// True when an alias object already holds this phrase.
     ///
-    /// An alias object with a valid past `expires-at` value is free to
-    /// reuse. A missing or malformed value keeps the alias taken.
+    /// An expired alias stays taken until cleanup or the bucket lifecycle
+    /// rule deletes its object. A writer claims the key only after the
+    /// delete, so cleanup cannot remove a freshly reused alias.
     async fn alias_object_exists(&self, phrase: &str) -> Result<bool, StoreError> {
         let key = alias_key(phrase);
         match s3_call!(
@@ -2591,13 +2592,7 @@ impl Store {
         )
         .map_err(|e| map_sdk_error(e, &key, self.config.log_raw_paste_ids))
         {
-            Ok(out) => {
-                let expires_at = out
-                    .metadata()
-                    .and_then(|meta| meta.get("expires-at"))
-                    .and_then(|value| parse_rfc3339(value));
-                Ok(!expires_at.is_some_and(|expires| Utc::now() > expires))
-            }
+            Ok(_) => Ok(true),
             Err(StoreError::NotFound(_)) => Ok(false),
             Err(e) => Err(e),
         }
