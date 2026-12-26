@@ -115,7 +115,7 @@ saves a Nix store cache.
 ## Nix build status (read this before claiming anything)
 
 The flake builds and its test suite passes on `x86_64-linux` against
-`nixos-unstable`: 841 passed and 4 ignored at commit `0e7f9aa`. That is
+`nixos-unstable`: 903 passed and 4 ignored at commit `89016ed`. That is
 a real result from a real run, not an assumption.
 
 It does **not** build on the `nixos-25.11` stable branch. The AWS SDK

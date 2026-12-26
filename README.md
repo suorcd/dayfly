@@ -438,10 +438,12 @@ past it the response is 408 and the handler task ends. A zero value
 disables the deadline. `DAYFLY_HTTP_BODY_READ_TIMEOUT_SECONDS` (default
 120) bounds the gap between two chunks of one request body; a stalled
 upload fails with 408 and writes no object. `DAYFLY_HTTP_BODY_WRITE_TIMEOUT_SECONDS`
-(default 120) bounds the gap between two chunks of one response body; a
-stalled download aborts its body stream. The body deadlines are per
-chunk, not per body, so a slow but steady 100 MB upload still fits
-inside the overall deadline. The header read has no setting here:
+(default 120) bounds one S3 range fetch for each response-body chunk. It
+does not bound a client that stops reading the socket, because the body
+stream is not polled while the connection is blocked; set a proxy or
+connection write timeout for that. The body deadlines are per chunk, not
+per body, so a slow but steady 100 MB upload still fits inside the
+overall deadline. The header read has no setting here:
 `axum::serve` exposes no header timeout, so a header stall is bounded
 only by the connection handling below it. A proxy in front of the
 service can bound it instead; see below.
@@ -459,9 +461,9 @@ requests as `dayfly_in_flight_limited_total`.
 
 `DAYFLY_HTTP_MAX_BUFFERED_BYTES` (default 0, off) caps bytes of
 in-flight buffered work. It covers buffered raw text uploads, append
-bodies, URL-encoded `/ui/text` form bodies, and search reads (the
-configured search window plus the prefix window). A request that would
-pass the budget gets 503 with `Retry-After: 1` and code
+bodies, URL-encoded `/ui/text` form bodies, combined `/ui/create` text
+fields, MCP request bodies, and search reads (the configured search
+window plus the prefix window). A request that would pass the budget gets 503 with `Retry-After: 1` and code
 `buffered_limit`, before the allocation grows. The default caps allow
 up to 32 buffered uploads or appends at 100 MiB and 32 searches at
 64 MiB plus the prefix window, so the worst case can exceed 5 GiB of
@@ -695,11 +697,11 @@ permissions and the lower total cap.
 | `DAYFLY_RATE_LIMIT_PER_MINUTE` | no | 0 | Maximum requests per client per minute. 0 disables the limiter and allocates no counters. The burst is this value, and the bucket refills at this rate. Over the limit → 429 with `Retry-After`. Keyed on the resolved client address, so set `DAYFLY_TRUSTED_PROXIES` behind an ingress. Per process; resets on restart |
 | `DAYFLY_HTTP_REQUEST_TIMEOUT_SECONDS` | no | 600 | Longest time in seconds for one HTTP request, from headers to the end of the handler. Past it → 408 and the handler task ends. 0 disables the deadline |
 | `DAYFLY_HTTP_BODY_READ_TIMEOUT_SECONDS` | no | 120 | Longest gap in seconds between two chunks of one request body. A stalled upload → 408 and writes no object. 0 disables the deadline |
-| `DAYFLY_HTTP_BODY_WRITE_TIMEOUT_SECONDS` | no | 120 | Longest gap in seconds between two chunks of one response body. A stalled download aborts its body stream. 0 disables the deadline |
+| `DAYFLY_HTTP_BODY_WRITE_TIMEOUT_SECONDS` | no | 120 | Longest time in seconds for one S3 range fetch of a response-body chunk. A stalled S3 fetch fails that chunk. It does not bound a client that stops reading the socket; use a proxy or connection write timeout for that. 0 disables the deadline |
 | `DAYFLY_HTTP_MAX_IN_FLIGHT` | no | 256 | Maximum HTTP requests in flight at once. Over the cap → 503 with `Retry-After: 1`. 0 disables the cap. A change needs a restart |
 | `DAYFLY_HTTP_MAX_UPLOADS` | no | 32 | Maximum uploads in flight at once (`POST /upload`, `POST /v1/pastes`, appends, human upload routes). Over the cap → 503. 0 disables the cap. A change needs a restart |
 | `DAYFLY_HTTP_MAX_SEARCH_LIST` | no | 32 | Maximum searches and listings in flight at once. Over the cap → 503. 0 disables the cap. A change needs a restart |
-| `DAYFLY_HTTP_MAX_BUFFERED_BYTES` | no | 0 | Maximum bytes of in-flight buffered work (raw text uploads, append bodies, `/ui/text` form bodies, and search reads). Over the budget → 503 with code `buffered_limit` and `Retry-After: 1`. 0 disables the budget. A change needs a restart |
+| `DAYFLY_HTTP_MAX_BUFFERED_BYTES` | no | 0 | Maximum bytes of in-flight buffered work (raw text uploads, append bodies, `/ui/text` forms, combined `/ui/create` text fields, MCP request bodies, and search reads). Over the budget → 503 with code `buffered_limit` and `Retry-After: 1`. 0 disables the budget. A change needs a restart |
 | `DAYFLY_S3_CONNECT_TIMEOUT_SECONDS` | no | 5 | Longest time in seconds to connect to the S3 endpoint. Must be positive |
 | `DAYFLY_S3_READ_TIMEOUT_SECONDS` | no | 30 | Longest gap in seconds between two reads of one S3 response. Must be positive |
 | `DAYFLY_S3_OPERATION_TIMEOUT_SECONDS` | no | 120 | Longest time in seconds for one S3 operation including retries. Must be positive |
@@ -1975,8 +1977,8 @@ where `cargo --version`, `rustc --version`, and
 `rust-analyzer --version` all succeed.
 
 **Nix validation result:** `nix build` and the test suite were run on
-`x86_64-linux` against `nixos-unstable`: 841 passed and 4 ignored at
-commit `0e7f9aa`. On the stable `nixos-25.11` branch the build fails
+`x86_64-linux` against `nixos-unstable`: 903 passed and 4 ignored at
+commit `89016ed`. On the stable `nixos-25.11` branch the build fails
 before compilation with a rustc-too-old error naming 23 AWS crates,
 which is why the flake tracks unstable.
 
