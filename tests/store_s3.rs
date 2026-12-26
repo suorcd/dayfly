@@ -2679,6 +2679,124 @@ async fn search_text_caps_matches_and_resumes_from_next_offset() {
 }
 
 #[tokio::test]
+async fn search_pages_keep_each_match_on_the_same_line() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let stored = store
+        .store_text(
+            b"before\nhit hit hit\r\nafter\nhit",
+            None,
+            Some("text/plain"),
+            None,
+        )
+        .await
+        .expect("the text must store");
+    let options = SearchOptions {
+        context_lines: 1,
+        ..SearchOptions::default()
+    };
+    let whole = store
+        .search_text(&stored.id, "hit", options)
+        .await
+        .expect("the full search must succeed");
+    assert_eq!(whole.hits.len(), 4);
+    let mut after_offset = 0;
+    for (index, expected) in whole.hits.iter().enumerate() {
+        let page = store
+            .search_text(
+                &stored.id,
+                "hit",
+                SearchOptions {
+                    max_matches: 1,
+                    after_offset,
+                    ..options
+                },
+            )
+            .await
+            .expect("each page must succeed");
+        assert_eq!(page.hits.len(), 1);
+        let hit = &page.hits[0];
+        assert_eq!(hit.line, expected.line);
+        assert_eq!(hit.byte_offset, expected.byte_offset);
+        assert_eq!(hit.preview, expected.preview);
+        assert_eq!(hit.ranges, expected.ranges);
+        if index + 1 < whole.hits.len() {
+            let next = page.next_offset.expect("another match remains");
+            assert!(next > after_offset);
+            after_offset = next;
+        } else {
+            assert!(!page.truncated);
+            assert_eq!(page.next_offset, None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn search_pages_skip_scanned_lines_after_the_last_hit() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.search_max_bytes = 10;
+    let store = Store::from_config(config)
+        .await
+        .expect("the store must open");
+    let stored = store
+        .store_text(b"hit\nmiss\nhit\n", None, Some("text/plain"), None)
+        .await
+        .expect("the text must store");
+    let first = store
+        .search_text(&stored.id, "hit", SearchOptions::default())
+        .await
+        .expect("the search must succeed");
+    assert_eq!(first.hits.len(), 1);
+    assert!(first.truncated);
+    assert_eq!(first.next_offset, Some(10));
+    let second = store
+        .search_text(
+            &stored.id,
+            "hit",
+            SearchOptions {
+                after_offset: 10,
+                ..SearchOptions::default()
+            },
+        )
+        .await
+        .expect("the second search must succeed");
+    assert_eq!(second.hits.len(), 1);
+    assert_eq!(second.hits[0].byte_offset, 9);
+}
+
+#[tokio::test]
+async fn search_pages_return_a_word_boundary_only_once() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.search_max_bytes = 2;
+    let store = Store::from_config(config)
+        .await
+        .expect("the store must open");
+    let stored = store
+        .store_text(b"hi x", None, Some("text/plain"), None)
+        .await
+        .expect("the text must store");
+    let mut ranges = Vec::new();
+    for after_offset in [0, 2] {
+        let page = store
+            .search_text(
+                &stored.id,
+                r"\b",
+                SearchOptions {
+                    after_offset,
+                    regex: true,
+                    ..SearchOptions::default()
+                },
+            )
+            .await
+            .expect("the search must succeed");
+        ranges.extend(page.hits.into_iter().flat_map(|hit| hit.ranges));
+    }
+    assert_eq!(ranges, [(0, 0), (2, 2), (3, 3), (4, 4)]);
+}
+
+#[tokio::test]
 async fn search_text_rejects_binary_and_invalid_regex() {
     let fake = FakeS3::start().await;
     let store = fake.store().await;
