@@ -229,6 +229,11 @@ fn clean_refuses_a_directory_without_a_flake() {
 
 #[test]
 fn clean_removes_shared_git_target_and_env_target() {
+    // The Nix build sandbox has no git binary; the shared-target branch is
+    // covered where git exists (the normal Cargo test environment).
+    if Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
     let root = TempRoot::new("shared-target");
     root.write("flake.nix", "{}");
     let init = Command::new("git")
