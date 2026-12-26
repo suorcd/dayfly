@@ -205,6 +205,37 @@ fn clean_refuses_a_directory_without_a_flake() {
 }
 
 #[test]
+fn clean_removes_shared_git_target_and_env_target() {
+    let root = TempRoot::new("shared-target");
+    root.write("flake.nix", "{}");
+    let init = Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .arg(root.path())
+        .status()
+        .expect("git must run");
+    assert!(init.success(), "git init must succeed");
+    root.write(".git/cargo-target/debug/artifact", "data");
+    let env_target = root.path().join("env-cargo-target");
+    root.mkdir("env-cargo-target");
+    root.write("env-cargo-target/debug/artifact", "data");
+
+    let output = Command::new("bash")
+        .arg(script())
+        .arg("--root")
+        .arg(root.path())
+        .env("CARGO_TARGET_DIR", &env_target)
+        .output()
+        .expect("run scripts/clean.sh");
+    assert_success(&output);
+
+    assert!(!exists(&root.path().join(".git/cargo-target")));
+    assert!(!exists(&env_target));
+    assert!(exists(&root.path().join(".git")));
+    assert!(exists(&root.path().join("flake.nix")));
+}
+
+#[test]
 fn clean_searches_parent_directories_for_the_flake() {
     let root = TempRoot::new("parent-search");
     root.write("flake.nix", "{}");
