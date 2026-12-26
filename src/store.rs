@@ -3136,13 +3136,18 @@ impl Store {
         if !self.config.retention_by_size {
             return ttl;
         }
-        let floor = i64::from(self.config.min_ttl_days) * 86_400;
-        let limit = self.config.retention_seconds(size).max(floor);
+        let limit = self.retention_seconds_for_size(size);
         if ttl.num_seconds() > limit {
             Ttl::seconds(limit)
         } else {
             ttl
         }
+    }
+
+    /// Retention curve value in seconds, with the minimum TTL floor.
+    fn retention_seconds_for_size(&self, size: u64) -> i64 {
+        let floor = i64::from(self.config.min_ttl_days) * 86_400;
+        self.config.retention_seconds(size).max(floor)
     }
 
     /// Reject a TTL outside the configured range.
@@ -3891,7 +3896,7 @@ impl Store {
         let mut shortened_ttl = None;
         if self.config.retention_by_size {
             if let (Some(created_at), Some(current)) = (meta.created_at, meta.expires_at) {
-                let curve_ttl = Ttl::seconds(self.config.retention_seconds(new_size));
+                let curve_ttl = Ttl::seconds(self.retention_seconds_for_size(new_size));
                 let curve_expires = expires_at_for(created_at, curve_ttl);
                 if curve_expires < current {
                     if curve_expires <= now {
@@ -3952,11 +3957,20 @@ impl Store {
                 .set_metadata(Some(object_meta))
                 .send()
         ) {
-            tracing::warn!(key = %log_paste_id(&key, self.config.log_raw_paste_ids), error = %sdk_error_summary(&error), "append segment write failed");
-            return Err(StoreError::PartialUpdate {
-                step: "new segment",
-                key,
-            });
+            let summary = sdk_error_summary(&error);
+            let mapped = map_sdk_error(error, &key, self.config.log_raw_paste_ids);
+            tracing::warn!(
+                key = %log_paste_id(&key, self.config.log_raw_paste_ids),
+                error = %summary,
+                "append segment write failed"
+            );
+            if shortened_ttl.is_some() {
+                return Err(StoreError::PartialUpdate {
+                    step: "new segment",
+                    key,
+                });
+            }
+            return Err(mapped);
         }
         meta.segments.push(Segment {
             sequence,
@@ -4264,7 +4278,7 @@ impl Store {
             if let Some(created_at) = meta.created_at {
                 let curve_expires = expires_at_for(
                     created_at,
-                    Ttl::seconds(self.config.retention_seconds(meta.size)),
+                    Ttl::seconds(self.retention_seconds_for_size(meta.size)),
                 );
                 if curve_expires < expires_at {
                     expires_at = curve_expires;
@@ -4532,7 +4546,27 @@ impl Store {
                 bytes.extend_from_slice(&window);
             }
         }
-        let lines = split_search_lines(&bytes, base);
+        let mut extended_end = scan_end;
+        if scan_end < total {
+            // Read enough trailing bytes to finish the boundary line and
+            // its context. Matches that start or end past the scan budget
+            // are still left for the next page.
+            let extra_limit =
+                (MAX_SEARCH_PREVIEW_BYTES as u64).saturating_mul(context_lines as u64 + 1);
+            let extra_end = total.min(scan_end.saturating_add(extra_limit));
+            if extra_end > scan_end {
+                let extra = self
+                    .fetch_range_with_plan(&meta.plan(), scan_end, extra_end - 1)
+                    .await?;
+                bytes.extend_from_slice(&extra);
+                extended_end = extra_end;
+            }
+        }
+        let complete = extended_end == total || bytes.last() == Some(&b'\n');
+        let mut lines = split_search_lines(&bytes, base);
+        if !complete {
+            lines.pop();
+        }
         let preceding = prefix_newlines.min(context_lines as u64) as usize;
         let mut hits = Vec::new();
         let mut next_offset = (scan_end < total).then_some(scan_end);
@@ -4540,6 +4574,7 @@ impl Store {
             let cursor = after.saturating_sub(line.start) as usize;
             for found in re.find_iter(line.text) {
                 let offset = line.start + found.start() as u64;
+                let match_end = line.start + found.end() as u64;
                 // A match can start in the previous window and finish in this one.
                 if found.start() < cursor
                     && (found.end() <= cursor
@@ -4549,8 +4584,9 @@ impl Store {
                 {
                     continue;
                 }
-                // Only the next window can confirm a boundary at the byte limit.
-                if offset == scan_end && scan_end < total {
+                // Leave a boundary match for the next page so it is reported
+                // once with the full line available.
+                if scan_end < total && (offset >= scan_end || match_end > scan_end) {
                     continue;
                 }
                 if hits.len() == max_matches {
@@ -4589,9 +4625,20 @@ impl Store {
         let meta = self.head_metadata(id).await?;
         Self::check_not_expired(&meta)?;
         let requested_start = meta.size.saturating_sub(tail_bytes);
-        let start = meta
+        let mut start = meta
             .size
             .saturating_sub(tail_bytes.min(MAX_FETCH_TEXT_BYTES));
+        if start < meta.size && tail_bytes > 0 {
+            let probe_end = meta.size.min(start.saturating_add(4));
+            let probe = self
+                .fetch_range_with_plan(&meta.plan(), start, probe_end - 1)
+                .await?;
+            let skip = probe
+                .iter()
+                .take_while(|byte| **byte & 0xC0 == 0x80)
+                .count();
+            start = start.saturating_add(skip as u64).min(meta.size);
+        }
         let capped = start > requested_start;
         let mut slice = self
             .fetch_text(id, start, Some(tail_bytes.min(MAX_FETCH_TEXT_BYTES)))
@@ -4862,6 +4909,13 @@ impl Store {
             let date = NaiveDate::parse_from_str(&cursor.date, "%Y-%m-%d").map_err(|_| {
                 StoreError::InvalidCursor(format!("date must be YYYY-MM-DD: {}", cursor.date))
             })?;
+            let canonical = date.format("%Y-%m-%d").to_string();
+            if canonical != cursor.date {
+                return Err(StoreError::InvalidCursor(format!(
+                    "date must be YYYY-MM-DD: {}",
+                    cursor.date
+                )));
+            }
             if date < start_date || date > end_date {
                 return Err(StoreError::InvalidCursor(format!(
                     "date {} is outside the listing window",

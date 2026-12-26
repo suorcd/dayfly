@@ -2842,6 +2842,70 @@ async fn search_pages_keep_each_match_on_the_same_line() {
 }
 
 #[tokio::test]
+async fn search_context_survives_the_scan_window_boundary() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.search_max_bytes = 4;
+    let store = Store::from_config(config)
+        .await
+        .expect("the store must open");
+    let stored = store
+        .store_text(b"hit\nnext\n", None, Some("text/plain"), None)
+        .await
+        .expect("the text must store");
+
+    let result = store
+        .search_text(
+            &stored.id,
+            "hit",
+            SearchOptions {
+                context_lines: 1,
+                ..SearchOptions::default()
+            },
+        )
+        .await
+        .expect("the search must succeed");
+
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(
+        result.hits[0].preview, "hit\nnext",
+        "the next context line must be read even when it starts past the byte window"
+    );
+}
+
+#[tokio::test]
+async fn search_regex_does_not_match_a_truncated_line() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.search_max_bytes = 3;
+    let store = Store::from_config(config)
+        .await
+        .expect("the store must open");
+    let stored = store
+        .store_text(b"foobar\n", None, Some("text/plain"), None)
+        .await
+        .expect("the text must store");
+
+    let result = store
+        .search_text(
+            &stored.id,
+            "foo$",
+            SearchOptions {
+                regex: true,
+                ..SearchOptions::default()
+            },
+        )
+        .await
+        .expect("the search must succeed");
+
+    assert!(
+        result.hits.is_empty(),
+        "an anchor must not match the artificial end of a truncated line: {:?}",
+        result.hits
+    );
+}
+
+#[tokio::test]
 async fn search_pages_skip_scanned_lines_after_the_last_hit() {
     let fake = FakeS3::start().await;
     let mut config = fake.config();
@@ -3098,6 +3162,32 @@ async fn fetch_text_tail_and_line_range_return_the_requested_slice() {
 }
 
 #[tokio::test]
+async fn fetch_text_tail_starts_at_a_utf8_boundary() {
+    let fake = FakeS3::start().await;
+    let payload_len = MAX_FETCH_TEXT_BYTES as usize + 1;
+    let mut payload = vec![b'b'; payload_len];
+    payload[..2].copy_from_slice("é".as_bytes());
+    let store = fake
+        .store_with_caps(MAX_FETCH_TEXT_BYTES * 2, 1024 * 1024)
+        .await;
+    let stored = store
+        .store_text(&payload, None, Some("text/plain"), None)
+        .await
+        .expect("the large text paste must store");
+
+    let tail = store
+        .fetch_text_tail(&stored.id, MAX_FETCH_TEXT_BYTES + 1)
+        .await
+        .expect("the tail must read");
+
+    assert_eq!(tail.offset, Some(2), "the offset must point at the first returned byte");
+    assert_eq!(tail.returned_bytes, MAX_FETCH_TEXT_BYTES - 1);
+    assert_eq!(tail.text.len() as u64, MAX_FETCH_TEXT_BYTES - 1);
+    assert!(tail.text.bytes().all(|byte| byte == b'b'));
+    assert!(tail.truncated, "the partial UTF-8 byte was dropped");
+}
+
+#[tokio::test]
 async fn fetch_text_tail_below_equal_and_above_cap_return_the_paste_end() {
     let fake = FakeS3::start().await;
     let payload_len = MAX_FETCH_TEXT_BYTES as usize + 4096;
@@ -3248,6 +3338,35 @@ async fn list_window_pages_with_a_stateless_cursor() {
     assert_eq!(third.items[0].id, format!("{today}/eee"));
     assert!(!third.truncated);
     assert!(third.next.is_none());
+}
+
+#[tokio::test]
+async fn list_window_rejects_noncanonical_cursor_dates() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let date = "2026-01-01";
+    let valid = future_metadata(5);
+    for key in ["aaa", "bbb"] {
+        fake.seed(
+            &format!("pastes/{date}/{key}"),
+            b"abcde",
+            "text/plain",
+            &common::metadata_refs(&valid),
+        );
+    }
+    let cursor = dayfly::store::ListCursor {
+        date: "2026-1-1".to_string(),
+        start_after: "pastes/2026-1-1/aaa".to_string(),
+    };
+
+    let error = store
+        .list_window_page(Some(date), Some(date), 1, Some(&cursor))
+        .await
+        .expect_err("a noncanonical cursor date must be rejected");
+    assert!(
+        matches!(error, StoreError::InvalidCursor(_)),
+        "got {error:?}"
+    );
 }
 
 #[tokio::test]
@@ -4906,6 +5025,76 @@ async fn append_past_a_boundary_shortens_the_expiry() {
             "every segment must carry the new expiry"
         );
     }
+}
+
+#[tokio::test]
+async fn append_and_set_ttl_honor_the_min_ttl_floor_under_retention() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.max_paste_bytes = 10;
+    config.min_ttl_days = 30;
+    config.retention_by_size = true;
+    config.retention_min_days = 1;
+    config.retention_max_days = 30;
+    let store = Store::from_config(config)
+        .await
+        .expect("the retention store must build");
+
+    let stored = store
+        .store_text(b"x", None, None, Some(Ttl::days(30)))
+        .await
+        .expect("the paste must store");
+    let created = store
+        .head_metadata(&stored.id)
+        .await
+        .expect("metadata must load")
+        .created_at
+        .expect("created-at must be present");
+
+    let appended = store
+        .append_text(&stored.id, b"012345678")
+        .await
+        .expect("the append must reach the cap");
+    assert_eq!(
+        appended.meta.expires_at,
+        Some(created + Duration::days(30)),
+        "append must not rewrite the expiry below the minimum TTL floor"
+    );
+
+    let extended = store
+        .set_ttl(&stored.id, Ttl::days(30))
+        .await
+        .expect("set_ttl must succeed");
+    assert_eq!(
+        extended.expires_at,
+        Some(created + Duration::days(30)),
+        "set_ttl must not shorten the expiry below the minimum TTL floor"
+    );
+}
+
+#[tokio::test]
+async fn append_segment_quota_error_is_not_masked_as_partial_update() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let stored = store
+        .store_text(b"base", None, None, None)
+        .await
+        .expect("the base paste must store");
+    fake.fail_put_with(
+        &format!("{}/", stored.key),
+        StatusCode::INSUFFICIENT_STORAGE,
+        "QuotaExceeded",
+        "bucket quota reached",
+    );
+
+    let error = store
+        .append_text(&stored.id, b"new segment")
+        .await
+        .expect_err("the quota failure must fail the append");
+    assert!(
+        matches!(error, StoreError::QuotaExceeded),
+        "a non-shortening append must keep the mapped quota error, got {error:?}"
+    );
 }
 
 #[tokio::test]

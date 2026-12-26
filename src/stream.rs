@@ -142,7 +142,10 @@ where
             while let Some(item) = stream.next().await {
                 let chunk = item?;
                 if collected.len() as u64 + chunk.len() as u64 > len {
-                    return Err(StoreError::TooLarge { limit: len });
+                    return Err(StoreError::LengthMismatch {
+                        expected: len,
+                        actual: (collected.len() as u64).saturating_add(chunk.len() as u64),
+                    });
                 }
                 collected.extend_from_slice(&chunk);
             }
@@ -438,6 +441,22 @@ mod tests {
         assert_eq!(state.put_small.len(), 1);
         assert_eq!(state.put_small[0], b"hello world");
         assert!(state.created.is_empty());
+    }
+
+    #[tokio::test]
+    async fn small_known_length_overrun_is_a_length_mismatch() {
+        let mut sink = FakeSink::default();
+        let result =
+            run_streaming_upload(chunk_stream(vec![b"abcdef".to_vec()]), &mut sink, Some(5), 100)
+                .await;
+        match result {
+            Err(StoreError::LengthMismatch {
+                expected: 5,
+                actual: 6,
+            }) => {}
+            other => panic!("a small known-length overrun must be a length mismatch, got {other:?}"),
+        }
+        assert!(sink.state.lock().unwrap().put_small.is_empty());
     }
 
     #[tokio::test]
