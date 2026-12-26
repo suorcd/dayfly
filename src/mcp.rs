@@ -634,7 +634,7 @@ impl Pastebin {
     }
 
     #[tool(
-        description = "Fetch a text paste by id or word alias. Use offset and limit for bytes, tail_bytes for the end, or line_start and line_end for a 1-based line range. A call returns at most 8 MiB. Large pastes should be read in slices, not whole."
+        description = "Fetch a text paste by id or word alias. Use offset and limit for bytes, tail_bytes for the end, or line_start and line_end for a 1-based line range. A call returns at most 8 MiB. A capped tail reports offset for the earlier bytes. Large pastes should be read in slices, not whole."
     )]
     async fn fetch_text(
         &self,
@@ -670,12 +670,16 @@ impl Pastebin {
                     .await
             )
         };
-        result_json(serde_json::json!({
+        let mut value = serde_json::json!({
             "text": slice.text,
             "total_bytes": slice.total_bytes,
             "returned_bytes": slice.returned_bytes,
             "truncated": slice.truncated,
-        }))
+        });
+        if let Some(offset) = slice.offset {
+            value["offset"] = serde_json::json!(offset);
+        }
+        result_json(value)
     }
 
     #[tool(

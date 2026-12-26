@@ -974,7 +974,9 @@ token.
 
 `fetch_text` returns at most 8 MiB per call. Use `offset` and `limit`
 to page through a larger paste. The response reports `total_bytes` and
-`truncated`.
+`truncated`. `tail_bytes` returns the end of the paste. When
+`tail_bytes` is above 8 MiB, the response returns the last 8 MiB,
+sets `truncated` to true, and reports `offset` for the earlier bytes.
 
 `store_file` and `fetch_file` are subject to the transport rule in the
 Access model section: the HTTP transport refuses them until

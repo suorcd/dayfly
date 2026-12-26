@@ -354,6 +354,10 @@ fn search_text_and_line_reads_work_through_mcp() {
         .call_tool("fetch_text", json!({"id": &id, "tail_bytes": 5}))
         .expect("tail_bytes must succeed");
     assert_eq!(tail["text"], "hree\n");
+    assert!(
+        tail.get("offset").is_none(),
+        "a short tail must keep the existing response shape: {tail}"
+    );
 
     let lines = client
         .call_tool(
@@ -362,6 +366,72 @@ fn search_text_and_line_reads_work_through_mcp() {
         )
         .expect("line_start and line_end must succeed");
     assert_eq!(lines["text"], "two\nthree\n");
+}
+
+#[test]
+fn fetch_text_tail_above_cap_returns_the_end_and_an_offset_for_earlier_bytes() {
+    let runtime = runtime();
+    let fake = runtime.block_on(FakeS3::start());
+    let payload_len = dayfly::store::MAX_FETCH_TEXT_BYTES as usize + 4096;
+    let mut payload = vec![b'a'; payload_len];
+    payload[..4096].fill(b'b');
+    let marker = b"TAIL-END-MARKER";
+    payload[payload_len - marker.len()..].copy_from_slice(marker);
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let id = format!("{today}/tailbig");
+    let digest = "0".repeat(64);
+    let metadata = common::stored_metadata(
+        &(Utc::now() + Duration::days(1)).to_rfc3339(),
+        "text/plain",
+        payload.len(),
+        &digest,
+    );
+    fake.seed(
+        &format!("pastes/{id}"),
+        &payload,
+        "text/plain",
+        &common::metadata_refs(&metadata),
+    );
+    let mut client = McpClient::spawn(&fake, &[]);
+
+    let tail = client
+        .call_tool(
+            "fetch_text",
+            json!({
+                "id": &id,
+                "tail_bytes": dayfly::store::MAX_FETCH_TEXT_BYTES + 2048,
+            }),
+        )
+        .expect("a tail above the cap must succeed");
+    assert_eq!(
+        tail["returned_bytes"],
+        json!(dayfly::store::MAX_FETCH_TEXT_BYTES)
+    );
+    assert_eq!(tail["total_bytes"], json!(payload.len()));
+    assert_eq!(tail["truncated"], true);
+    let offset = tail["offset"]
+        .as_u64()
+        .expect("a capped tail must report the offset of the returned text");
+    assert_eq!(offset, 4096);
+    let text = tail["text"].as_str().expect("text must be a string");
+    assert_eq!(text.len() as u64, dayfly::store::MAX_FETCH_TEXT_BYTES);
+    assert!(
+        text.ends_with("TAIL-END-MARKER"),
+        "the returned text must end at the paste end"
+    );
+
+    let earlier = client
+        .call_tool(
+            "fetch_text",
+            json!({"id": &id, "offset": 0, "limit": offset}),
+        )
+        .expect("the reported offset must bound the earlier part");
+    let earlier_text = earlier["text"].as_str().expect("text must be a string");
+    assert_eq!(earlier_text.len(), offset as usize);
+    assert!(
+        earlier_text.bytes().all(|byte| byte == b'b'),
+        "the earlier page must hold the missing bytes"
+    );
 }
 
 #[test]
