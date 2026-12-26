@@ -2101,7 +2101,7 @@ directly on a host.
 image: the same entrypoint, the same bind address, and the same user.
 
 `compose.yaml` runs two services: `garage` and `dayfly`. Garage
-uses image `dxflrs/garage:v2.5.0`. Dayfly builds from `Dockerfile`.
+uses image `dxflrs/garage:v2.6.0`. Dayfly builds from `Dockerfile`.
 Garage uses path-style addressing by default. Do not set
 `S3_FORCE_PATH_STYLE` in Compose. Issue #224 tracks virtual-hosted
 support.
