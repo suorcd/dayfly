@@ -68,6 +68,10 @@ pub(crate) enum MultipartFieldError {
     TooLarge,
     /// The multipart body failed, or the field was not UTF-8.
     Malformed(String),
+    /// The body stalled past the configured read timeout.
+    Timeout,
+    /// The in-flight buffered-byte budget would be exceeded.
+    BufferedLimit,
 }
 
 /// Read one multipart metadata field through a bounded reader.
@@ -77,13 +81,21 @@ pub(crate) enum MultipartFieldError {
 /// instead of buffering an arbitrary field.
 pub(crate) async fn read_metadata_field(
     mut field: axum::extract::multipart::Field<'_>,
+    timeout_seconds: u64,
 ) -> Result<String, MultipartFieldError> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = field
-        .chunk()
-        .await
-        .map_err(|e| MultipartFieldError::Malformed(e.to_string()))?
-    {
+    loop {
+        let chunk = if timeout_seconds == 0 {
+            field.chunk().await.map_err(|e| MultipartFieldError::Malformed(e.to_string()))?
+        } else {
+            match tokio::time::timeout(Duration::from_secs(timeout_seconds), field.chunk()).await {
+                Ok(result) => result.map_err(|e| MultipartFieldError::Malformed(e.to_string()))?,
+                Err(_) => return Err(MultipartFieldError::Timeout),
+            }
+        };
+        let Some(chunk) = chunk else {
+            break;
+        };
         if bytes.len().saturating_add(chunk.len()) > MULTIPART_METADATA_MAX_BYTES {
             return Err(MultipartFieldError::TooLarge);
         }
@@ -91,6 +103,22 @@ pub(crate) async fn read_metadata_field(
     }
     String::from_utf8(bytes)
         .map_err(|_| MultipartFieldError::Malformed("multipart field is not UTF-8".to_string()))
+}
+
+/// Turn a metadata-field read error into the API response.
+fn multipart_field_failure(error: MultipartFieldError) -> Response {
+    match error {
+        MultipartFieldError::TooLarge => error_response(StoreError::TooLarge {
+            limit: MULTIPART_METADATA_MAX_BYTES as u64,
+        }),
+        MultipartFieldError::Malformed(message) => {
+            bad_request(format!("invalid multipart body: {message}"))
+        }
+        MultipartFieldError::Timeout => error_response(StoreError::RequestTimeout(
+            "request body read timed out".to_string(),
+        )),
+        MultipartFieldError::BufferedLimit => buffered_limit_response(),
+    }
 }
 
 /// The in-flight caps for one [`AppState`].
@@ -980,6 +1008,7 @@ async fn multipart_inner(
     if ttl_selection.is_mixed() {
         return ttl_error_response(TtlParseError::mixed_forms());
     }
+    let body_read_timeout = store.config.http_body_read_timeout_seconds;
     // The file field is streamed inside the loop, not moved out of it:
     // an axum Field borrows its Multipart, so holding it across a
     // next_field call does not compile. Streaming inside the iteration
@@ -987,7 +1016,24 @@ async fn multipart_inner(
     // after the file field are not read (see README); use
     // headers/query for filename/TTL instead.
     loop {
-        let field = match multipart.next_field().await {
+        let next_field = if body_read_timeout == 0 {
+            multipart.next_field().await
+        } else {
+            match tokio::time::timeout(
+                Duration::from_secs(body_read_timeout),
+                multipart.next_field(),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    return error_response(StoreError::RequestTimeout(
+                        "request body read timed out".to_string(),
+                    ));
+                }
+            }
+        };
+        let field = match next_field {
             Ok(Some(field)) => field,
             Ok(None) => break,
             Err(e) => return bad_request(format!("invalid multipart body: {e}")),
@@ -1042,60 +1088,32 @@ async fn multipart_inner(
             };
         }
         if name == "filename" {
-            match read_metadata_field(field).await {
+            match read_metadata_field(field, body_read_timeout).await {
                 Ok(text) => {
                     if !text.trim().is_empty() {
                         filename = Some(text.trim().to_string());
                     }
                 }
-                Err(MultipartFieldError::TooLarge) => {
-                    return error_response(StoreError::TooLarge {
-                        limit: MULTIPART_METADATA_MAX_BYTES as u64,
-                    });
-                }
-                Err(MultipartFieldError::Malformed(message)) => {
-                    return bad_request(format!("invalid multipart body: {message}"));
-                }
+                Err(error) => return multipart_field_failure(error),
             }
         } else if name == "title" {
-            match read_metadata_field(field).await {
+            match read_metadata_field(field, body_read_timeout).await {
                 Ok(text) => title = Some(text),
-                Err(MultipartFieldError::TooLarge) => {
-                    return error_response(StoreError::TooLarge {
-                        limit: MULTIPART_METADATA_MAX_BYTES as u64,
-                    });
-                }
-                Err(MultipartFieldError::Malformed(message)) => {
-                    return bad_request(format!("invalid multipart body: {message}"));
-                }
+                Err(error) => return multipart_field_failure(error),
             }
         } else if name == "tags" {
-            match read_metadata_field(field).await {
+            match read_metadata_field(field, body_read_timeout).await {
                 Ok(text) => tags = split_tags(&text),
-                Err(MultipartFieldError::TooLarge) => {
-                    return error_response(StoreError::TooLarge {
-                        limit: MULTIPART_METADATA_MAX_BYTES as u64,
-                    });
-                }
-                Err(MultipartFieldError::Malformed(message)) => {
-                    return bad_request(format!("invalid multipart body: {message}"));
-                }
+                Err(error) => return multipart_field_failure(error),
             }
         } else if name == "ttl" || name == "ttl_days" {
-            match read_metadata_field(field).await {
+            match read_metadata_field(field, body_read_timeout).await {
                 Ok(text) => {
                     if let Err(e) = ttl_selection.set(&name, &text) {
                         return ttl_error_response(e);
                     }
                 }
-                Err(MultipartFieldError::TooLarge) => {
-                    return error_response(StoreError::TooLarge {
-                        limit: MULTIPART_METADATA_MAX_BYTES as u64,
-                    });
-                }
-                Err(MultipartFieldError::Malformed(message)) => {
-                    return bad_request(format!("invalid multipart body: {message}"));
-                }
+                Err(error) => return multipart_field_failure(error),
             }
         }
     }
@@ -2309,6 +2327,51 @@ async fn no_store_mcp_response(mut response: Response) -> Response {
     response
 }
 
+/// Buffer one `/mcp` request body under the configured read timeout and
+/// buffered-byte budget, so a stalled JSON body returns 408 promptly.
+async fn mcp_body_guard(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let timeout = state.store().config.http_body_read_timeout_seconds;
+    if timeout == 0 {
+        return next.run(request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let mut stream = body.into_data_stream();
+    let mut bytes = Vec::new();
+    let mut guards = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(timeout), stream.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                let Some(guard) = state.reserve_buffered(chunk.len() as u64) else {
+                    return buffered_limit_response();
+                };
+                guards.push(guard);
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(Some(Err(_))) => return bad_request("invalid request body".to_string()),
+            Ok(None) => break,
+            Err(_) => {
+                return (
+                    StatusCode::REQUEST_TIMEOUT,
+                    Json(serde_json::json!({
+                        "error": "request body read timed out",
+                        "code": "request_timeout",
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let response = next
+        .run(Request::from_parts(parts, Body::from(bytes)))
+        .await;
+    drop(guards);
+    response
+}
+
 pub fn mcp_router(state: AppState) -> Router<AppState> {
     let store = state.store_handle();
     let service = StreamableHttpService::new(
@@ -2318,6 +2381,7 @@ pub fn mcp_router(state: AppState) -> Router<AppState> {
     );
     Router::new()
         .nest_service("/mcp", service)
+        .layer(middleware::from_fn_with_state(state.clone(), mcp_body_guard))
         .layer(middleware::from_fn_with_state(state, require_bearer))
         .layer(middleware::from_fn(require_same_origin))
         .layer(map_response(no_store_mcp_response))

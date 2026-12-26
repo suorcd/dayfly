@@ -6,7 +6,10 @@
 
 use std::time::{Duration, Instant};
 
+use axum::body::Body;
+use bytes::Bytes;
 use dayfly::store::Store;
+use futures::StreamExt;
 
 mod common;
 
@@ -183,6 +186,132 @@ async fn buffered_byte_budget_refuses_url_encoded_text_forms_before_parse() {
         "{}",
         String::from_utf8_lossy(&body)
     );
+}
+
+#[tokio::test]
+async fn buffered_byte_budget_refuses_combined_create_text_fields() {
+    let fake = FakeS3::start().await;
+    let boundary = "budget-create";
+    let body = common::multipart_fields_only(boundary, &[("text", "123456")]);
+    let headers = [
+        ("host", "localhost".to_string()),
+        ("origin", "http://localhost".to_string()),
+        (
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        ),
+        ("content-length", body.len().to_string()),
+    ];
+
+    let app = app_with_budget(&fake, 5).await;
+    let request = common::request("POST", "/ui/create", &headers, body.clone());
+    let (status, _, response) = common::send(&app, request).await;
+    assert_buffered_limit(status, &response);
+    assert!(
+        fake.keys().iter().all(|key| !key.starts_with("pastes/")),
+        "a refused combined-form text field must write no paste"
+    );
+
+    let app = app_with_budget(&fake, 6).await;
+    let request = common::request("POST", "/ui/create", &headers, body);
+    let (status, _, response) = common::send(&app, request).await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::SEE_OTHER,
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+}
+
+#[tokio::test]
+async fn tiny_chunked_ui_text_body_fits_a_small_budget() {
+    let fake = FakeS3::start().await;
+    let app = app_with_budget(&fake, 1024).await;
+    let headers = [
+        ("host", "localhost".to_string()),
+        ("origin", "http://localhost".to_string()),
+        (
+            "content-type",
+            "application/x-www-form-urlencoded".to_string(),
+        ),
+    ];
+    let request = common::request("POST", "/ui/text", &headers, b"text=hello".to_vec());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(
+        status,
+        axum::http::StatusCode::SEE_OTHER,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(
+        fake.keys().iter().any(|key| {
+            key.starts_with("pastes/")
+                && fake
+                    .object(key)
+                    .is_some_and(|object| object.body == b"hello")
+        }),
+        "the tiny chunked form must store its paste"
+    );
+}
+
+#[tokio::test]
+async fn stalled_multipart_and_mcp_bodies_fail_with_request_timeout() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.http_body_read_timeout_seconds = 1;
+    config.http_request_timeout_seconds = 0;
+    let store = Store::from_config(config)
+        .await
+        .expect("the timeout store must build");
+    let app = dayfly::http::app_router(dayfly::http::AppState::new(store));
+
+    let boundary = "stalled";
+    let prefix = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\npartial"
+    );
+    let body = Body::from_stream(
+        futures::stream::once(async move { Ok::<Bytes, std::io::Error>(Bytes::from(prefix)) })
+            .chain(futures::stream::pending()),
+    );
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/ui/create")
+        .header("host", "localhost")
+        .header("origin", "http://localhost")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .expect("request must build");
+    let (status, _, _) = tokio::time::timeout(
+        Duration::from_secs(4),
+        common::send(&app, request),
+    )
+    .await
+    .expect("a stalled multipart field must time out quickly");
+    assert_eq!(status, axum::http::StatusCode::REQUEST_TIMEOUT);
+
+    let mcp_body = Body::from_stream(
+        futures::stream::once(async {
+            Ok::<Bytes, std::io::Error>(Bytes::from_static(b"{"))
+        })
+        .chain(futures::stream::pending()),
+    );
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header("content-type", "application/json")
+        .body(mcp_body)
+        .expect("request must build");
+    let (status, _, body) = tokio::time::timeout(
+        Duration::from_secs(4),
+        common::send(&app, request),
+    )
+    .await
+    .expect("a stalled MCP body must time out quickly");
+    assert_eq!(status, axum::http::StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(common::json_body(&body)["code"], "request_timeout");
 }
 
 #[tokio::test]

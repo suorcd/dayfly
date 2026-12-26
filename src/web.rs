@@ -37,9 +37,11 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::time::Duration;
 
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Extension, Multipart, Path, Query, Request, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HOST, ORIGIN, REFERER};
 use axum::http::uri::{Authority, Uri};
@@ -49,6 +51,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use serde::Deserialize;
 
 use crate::client_addr::ClientAddr;
@@ -56,7 +59,7 @@ use crate::config::{parse_bool_flag, Config, LISTING_DISABLED_MESSAGE};
 use crate::http::{
     check_auth, check_list_access, check_paste_control, check_read_auth, parse_list_cursor,
     peer_is_trusted, public_base, read_metadata_field, split_tags, status_for, AppState,
-    ListAccessError, MultipartFieldError, MULTIPART_METADATA_MAX_BYTES,
+    BufferedBytesGuard, ListAccessError, MultipartFieldError, MULTIPART_METADATA_MAX_BYTES,
 };
 use crate::store::{
     default_list_window, parse_list_window_request, ListCursor, ListPage, ListWindowRequest,
@@ -994,11 +997,23 @@ async fn store_file_field(
     let part_filename = field.file_name().map(|s| s.to_string());
     let filename = part_filename.or_else(|| fields.filename.clone());
     let max_bytes = store.config.max_bytes_for_upload(filename.as_deref());
-    let stream = futures::stream::unfold(field, |mut f| async move {
-        match f.chunk().await {
+    let body_read_timeout = store.config.http_body_read_timeout_seconds;
+    let stream = futures::stream::unfold(field, move |mut f| async move {
+        let chunk = if body_read_timeout == 0 {
+            f.chunk().await.map_err(|_| StoreError::RequestBody)
+        } else {
+            match tokio::time::timeout(Duration::from_secs(body_read_timeout), f.chunk()).await {
+                Ok(Ok(chunk)) => Ok(chunk),
+                Ok(Err(_)) => Err(StoreError::RequestBody),
+                Err(_) => Err(StoreError::RequestTimeout(
+                    "request body read timed out".to_string(),
+                )),
+            }
+        };
+        match chunk {
             Ok(Some(chunk)) => Some((Ok(chunk), f)),
             Ok(None) => None,
-            Err(e) => Some((Err(StoreError::Io(e.to_string())), f)),
+            Err(e) => Some((Err(e), f)),
         }
     });
     let fields = PasteFields {
@@ -1018,19 +1033,33 @@ async fn store_file_field(
 async fn read_text_field(
     mut field: axum::extract::multipart::Field<'_>,
     limit: usize,
-) -> Result<Vec<u8>, MultipartFieldError> {
+    state: &AppState,
+    timeout_seconds: u64,
+) -> Result<(Vec<u8>, Vec<BufferedBytesGuard>), MultipartFieldError> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = field
-        .chunk()
-        .await
-        .map_err(|e| MultipartFieldError::Malformed(e.to_string()))?
-    {
+    let mut guards = Vec::new();
+    loop {
+        let chunk = if timeout_seconds == 0 {
+            field.chunk().await.map_err(|e| MultipartFieldError::Malformed(e.to_string()))?
+        } else {
+            match tokio::time::timeout(Duration::from_secs(timeout_seconds), field.chunk()).await {
+                Ok(result) => result.map_err(|e| MultipartFieldError::Malformed(e.to_string()))?,
+                Err(_) => return Err(MultipartFieldError::Timeout),
+            }
+        };
+        let Some(chunk) = chunk else {
+            break;
+        };
         if bytes.len().saturating_add(chunk.len()) > limit {
             return Err(MultipartFieldError::TooLarge);
         }
+        let Some(guard) = state.reserve_buffered(chunk.len() as u64) else {
+            return Err(MultipartFieldError::BufferedLimit);
+        };
+        guards.push(guard);
         bytes.extend_from_slice(&chunk);
     }
-    Ok(bytes)
+    Ok((bytes, guards))
 }
 
 async fn upload_submit_handler(
@@ -1061,11 +1090,30 @@ async fn upload_submit_handler(
         created_by,
         ..PasteFields::default()
     };
+    let body_read_timeout = store.config.http_body_read_timeout_seconds;
     // Stream the file field inside the loop, not moved out of it: an
     // axum Field borrows its Multipart, so holding it across a
     // next_field call does not compile (see http.rs for the same note).
     loop {
-        let field = match multipart.next_field().await {
+        let next_field = if body_read_timeout == 0 {
+            multipart.next_field().await
+        } else {
+            match tokio::time::timeout(
+                Duration::from_secs(body_read_timeout),
+                multipart.next_field(),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+            }
+        };
+        let field = match next_field {
             Ok(Some(field)) => field,
             Ok(None) => break,
             Err(e) => return bad_request_page(&footer, &format!("invalid multipart body: {e}")),
@@ -1078,7 +1126,7 @@ async fn upload_submit_handler(
             };
         }
         if name == "title" {
-            match read_metadata_field(field).await {
+            match read_metadata_field(field, body_read_timeout).await {
                 Ok(value) => fields.title = Some(value),
                 Err(MultipartFieldError::TooLarge) => {
                     return error_page(
@@ -1087,6 +1135,15 @@ async fn upload_submit_handler(
                             limit: MULTIPART_METADATA_MAX_BYTES as u64,
                         },
                     );
+                }
+                Err(MultipartFieldError::Timeout) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+                Err(MultipartFieldError::BufferedLimit) => {
+                    return crate::http::buffered_limit_response();
                 }
                 Err(MultipartFieldError::Malformed(message)) => {
                     return bad_request_page(
@@ -1098,7 +1155,7 @@ async fn upload_submit_handler(
             continue;
         }
         if name == "tags" {
-            match read_metadata_field(field).await {
+            match read_metadata_field(field, body_read_timeout).await {
                 Ok(value) => fields.tags = split_tags(&value),
                 Err(MultipartFieldError::TooLarge) => {
                     return error_page(
@@ -1107,6 +1164,15 @@ async fn upload_submit_handler(
                             limit: MULTIPART_METADATA_MAX_BYTES as u64,
                         },
                     );
+                }
+                Err(MultipartFieldError::Timeout) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+                Err(MultipartFieldError::BufferedLimit) => {
+                    return crate::http::buffered_limit_response();
                 }
                 Err(MultipartFieldError::Malformed(message)) => {
                     return bad_request_page(
@@ -1118,7 +1184,7 @@ async fn upload_submit_handler(
             continue;
         }
         if name == "filename" {
-            match read_metadata_field(field).await {
+            match read_metadata_field(field, body_read_timeout).await {
                 Ok(value) => {
                     fields.filename = if value.trim().is_empty() {
                         None
@@ -1134,6 +1200,15 @@ async fn upload_submit_handler(
                         },
                     );
                 }
+                Err(MultipartFieldError::Timeout) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+                Err(MultipartFieldError::BufferedLimit) => {
+                    return crate::http::buffered_limit_response();
+                }
                 Err(MultipartFieldError::Malformed(message)) => {
                     return bad_request_page(
                         &footer,
@@ -1144,7 +1219,7 @@ async fn upload_submit_handler(
             continue;
         }
         if name == "ttl_days" {
-            match read_metadata_field(field).await {
+            match read_metadata_field(field, body_read_timeout).await {
                 Ok(text) => match Ttl::parse_days(&text) {
                     Ok(parsed) => ttl = Some(parsed),
                     Err(e) => return bad_request_page(&footer, &e.to_string()),
@@ -1156,6 +1231,15 @@ async fn upload_submit_handler(
                             limit: MULTIPART_METADATA_MAX_BYTES as u64,
                         },
                     );
+                }
+                Err(MultipartFieldError::Timeout) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+                Err(MultipartFieldError::BufferedLimit) => {
+                    return crate::http::buffered_limit_response();
                 }
                 Err(MultipartFieldError::Malformed(message)) => {
                     return bad_request_page(
@@ -1205,16 +1289,36 @@ async fn create_submit_handler(
     let mut title: Option<String> = None;
     let mut tags: Vec<String> = Vec::new();
     let text_limit = usize::try_from(store.config.max_text_paste_bytes()).unwrap_or(usize::MAX);
+    let body_read_timeout = store.config.http_body_read_timeout_seconds;
+    let mut text_guards: Vec<BufferedBytesGuard> = Vec::new();
 
     loop {
-        let field = match multipart.next_field().await {
+        let next_field = if body_read_timeout == 0 {
+            multipart.next_field().await
+        } else {
+            match tokio::time::timeout(
+                Duration::from_secs(body_read_timeout),
+                multipart.next_field(),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+            }
+        };
+        let field = match next_field {
             Ok(Some(field)) => field,
             Ok(None) => break,
             Err(e) => return bad_request_page(&footer, &format!("invalid multipart body: {e}")),
         };
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
-            "ttl_days" => match read_metadata_field(field).await {
+            "ttl_days" => match read_metadata_field(field, body_read_timeout).await {
                 Ok(value) => match Ttl::parse_days(&value) {
                     Ok(parsed) => ttl = Some(parsed),
                     Err(e) => return bad_request_page(&footer, &e.to_string()),
@@ -1227,6 +1331,15 @@ async fn create_submit_handler(
                         },
                     );
                 }
+                Err(MultipartFieldError::Timeout) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+                Err(MultipartFieldError::BufferedLimit) => {
+                    return crate::http::buffered_limit_response();
+                }
                 Err(MultipartFieldError::Malformed(message)) => {
                     return bad_request_page(
                         &footer,
@@ -1234,7 +1347,7 @@ async fn create_submit_handler(
                     );
                 }
             },
-            "filename" => match read_metadata_field(field).await {
+            "filename" => match read_metadata_field(field, body_read_timeout).await {
                 Ok(value) => {
                     text_filename = if value.trim().is_empty() {
                         None
@@ -1250,6 +1363,15 @@ async fn create_submit_handler(
                         },
                     );
                 }
+                Err(MultipartFieldError::Timeout) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+                Err(MultipartFieldError::BufferedLimit) => {
+                    return crate::http::buffered_limit_response();
+                }
                 Err(MultipartFieldError::Malformed(message)) => {
                     return bad_request_page(
                         &footer,
@@ -1257,7 +1379,7 @@ async fn create_submit_handler(
                     );
                 }
             },
-            "title" => match read_metadata_field(field).await {
+            "title" => match read_metadata_field(field, body_read_timeout).await {
                 Ok(value) => title = Some(value),
                 Err(MultipartFieldError::TooLarge) => {
                     return error_page(
@@ -1267,6 +1389,15 @@ async fn create_submit_handler(
                         },
                     );
                 }
+                Err(MultipartFieldError::Timeout) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+                Err(MultipartFieldError::BufferedLimit) => {
+                    return crate::http::buffered_limit_response();
+                }
                 Err(MultipartFieldError::Malformed(message)) => {
                     return bad_request_page(
                         &footer,
@@ -1274,7 +1405,7 @@ async fn create_submit_handler(
                     );
                 }
             },
-            "tags" => match read_metadata_field(field).await {
+            "tags" => match read_metadata_field(field, body_read_timeout).await {
                 Ok(value) => tags = split_tags(&value),
                 Err(MultipartFieldError::TooLarge) => {
                     return error_page(
@@ -1284,6 +1415,15 @@ async fn create_submit_handler(
                         },
                     );
                 }
+                Err(MultipartFieldError::Timeout) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+                Err(MultipartFieldError::BufferedLimit) => {
+                    return crate::http::buffered_limit_response();
+                }
                 Err(MultipartFieldError::Malformed(message)) => {
                     return bad_request_page(
                         &footer,
@@ -1291,8 +1431,11 @@ async fn create_submit_handler(
                     );
                 }
             },
-            "text" => match read_text_field(field, text_limit).await {
-                Ok(bytes) => text = Some(bytes),
+            "text" => match read_text_field(field, text_limit, &state, body_read_timeout).await {
+                Ok((bytes, guards)) => {
+                    text = Some(bytes);
+                    text_guards = guards;
+                }
                 Err(MultipartFieldError::TooLarge) => {
                     return error_page(
                         &footer,
@@ -1300,6 +1443,15 @@ async fn create_submit_handler(
                             limit: store.config.max_text_paste_bytes(),
                         },
                     );
+                }
+                Err(MultipartFieldError::Timeout) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+                Err(MultipartFieldError::BufferedLimit) => {
+                    return crate::http::buffered_limit_response();
                 }
                 Err(MultipartFieldError::Malformed(message)) => {
                     return bad_request_page(
@@ -1343,10 +1495,13 @@ async fn create_submit_handler(
         tags,
         created_by,
     };
-    match store.store_text_with_fields(&bytes, &fields, ttl).await {
+    let response = match store.store_text_with_fields(&bytes, &fields, ttl).await {
         Ok(stored) => created_response(&stored, &store, &footer),
         Err(e) => error_page(&footer, e),
-    }
+    };
+    // Keep the reserved buffered bytes live until the store call completes.
+    drop(text_guards);
+    response
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2065,41 +2220,108 @@ pub fn ui_router(state: AppState) -> Router<AppState> {
     // router rebuild. The decoded text still goes through the exact cap.
     let text_routes = Router::new()
         .route("/ui/text", post(text_submit_handler))
-        .layer(axum::middleware::from_fn_with_state(state, text_body_limit));
+        .layer(axum::middleware::from_fn_with_state(state.clone(), text_body_limit));
+    let delete_routes = Router::new()
+        .route("/ui/delete", post(delete_submit_handler))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            ui_form_guard,
+        ));
     Router::new()
         .merge(form_routes)
         .merge(text_routes)
+        .merge(delete_routes)
         .route("/", get(index_handler))
         .route("/favicon.ico", get(favicon_handler))
-        .route("/ui/delete", post(delete_submit_handler))
         .route("/pastes", get(list_handler))
         .route("/view/{date}/{random}", get(view_dated))
         .route("/view/{random}", get(view_bare))
         .layer(map_response(deny_framing))
 }
 
-/// Enforce the current text cap on the URL-encoded form body.
-///
-/// The body is buffered before the form is parsed. The limit follows the
-/// current configuration, so a reload affects the next request.
-async fn text_body_limit(
+/// Check bearer auth and origin before a URL-encoded form parses its body.
+async fn ui_form_guard(
     State(state): State<AppState>,
-    mut request: axum::extract::Request,
+    request: Request,
     next: Next,
 ) -> Response {
     let store = state.store();
+    let headers = request.headers().clone();
+    if let Err(resp) = check_auth(&store, &headers) {
+        return resp;
+    }
+    if !same_origin_allowed(&headers) {
+        return forbidden_page();
+    }
+    next.run(request).await
+}
+
+/// Enforce the current text cap on the URL-encoded form body and charge
+/// the bytes actually read to the in-flight buffered-byte budget.
+///
+/// The body is checked for auth and origin first, then read with the
+/// configured body-read timeout. The limit follows the current
+/// configuration, so a reload affects the next request.
+async fn text_body_limit(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let store = state.store();
+    let headers = request.headers().clone();
+    if let Err(resp) = check_auth(&store, &headers) {
+        return resp;
+    }
+    if !same_origin_allowed(&headers) {
+        return forbidden_page();
+    }
     let limit = text_form_body_limit(store.config.max_text_paste_bytes());
     DefaultBodyLimit::max(limit).apply(&mut request);
-    let reserve = request
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .unwrap_or(limit as u64);
-    let Some(_buffered) = state.reserve_buffered(reserve) else {
-        return crate::http::buffered_limit_response();
-    };
-    next.run(request).await
+    let timeout_seconds = store.config.http_body_read_timeout_seconds;
+    let (parts, body) = request.into_parts();
+    let mut stream = body.into_data_stream();
+    let mut bytes = Vec::new();
+    let mut guards = Vec::new();
+    let footer = Footer::from_config(&store.config);
+    loop {
+        let next_chunk = if timeout_seconds == 0 {
+            stream.next().await
+        } else {
+            match tokio::time::timeout(Duration::from_secs(timeout_seconds), stream.next()).await {
+                Ok(chunk) => chunk,
+                Err(_) => {
+                    return error_page(
+                        &footer,
+                        StoreError::RequestTimeout("request body read timed out".to_string()),
+                    );
+                }
+            }
+        };
+        let Some(chunk) = next_chunk else {
+            break;
+        };
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(_) => return error_page(&footer, StoreError::RequestBody),
+        };
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return error_page(
+                &footer,
+                StoreError::TooLarge {
+                    limit: store.config.max_text_paste_bytes(),
+                },
+            );
+        }
+        let Some(guard) = state.reserve_buffered(chunk.len() as u64) else {
+            return crate::http::buffered_limit_response();
+        };
+        guards.push(guard);
+        bytes.extend_from_slice(&chunk);
+    }
+    let request = Request::from_parts(parts, Body::from(bytes));
+    let response = next.run(request).await;
+    drop(guards);
+    response
 }
 
 /// Raw-body limit for the URL-encoded text form.
