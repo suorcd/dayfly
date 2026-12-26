@@ -16,6 +16,8 @@ use dayfly::store::{Store, StoreError};
 use futures::stream;
 use tower::ServiceExt;
 
+use std::time::Duration;
+
 use common::{FakeS3, Gate};
 
 const OLD_TOKEN: &str = "old-token";
@@ -423,6 +425,93 @@ async fn reload_rejects_a_malformed_file_and_keeps_the_running_config() {
         "the old token must keep serving after a failed reload"
     );
     let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn reload_reports_path_style_and_raw_log_changes() {
+    let fake = FakeS3::start().await;
+    let state = state_with_token(&fake, Some(OLD_TOKEN)).await;
+    let mut new_config = fake.config();
+    new_config.s3_force_path_style = !state.store().config.s3_force_path_style;
+    new_config.log_raw_paste_ids = !state.store().config.log_raw_paste_ids;
+
+    let report = reload_with_config(&state, new_config, "127.0.0.1:8080")
+        .await
+        .expect("the path style and raw log settings must reload");
+
+    for field in ["S3_FORCE_PATH_STYLE", "DAYFLY_LOG_RAW_PASTE_IDS"] {
+        assert!(
+            report.changed.contains(&field),
+            "the report must name {field}: {:?}",
+            report.changed
+        );
+    }
+    assert_eq!(
+        state.store().config.s3_force_path_style,
+        !fake.config().s3_force_path_style
+    );
+    assert_eq!(
+        state.store().config.log_raw_paste_ids,
+        !fake.config().log_raw_paste_ids
+    );
+}
+
+#[tokio::test]
+async fn a_reload_shares_the_alias_claim_lock_across_snapshots() {
+    let fake = FakeS3::start().await;
+    let phrase = "abacus-abdomen-zoology".to_string();
+    let mut config = fake.config();
+    config.http_bearer_token = Some(OLD_TOKEN.to_string());
+    let old_store = Store::from_config(config)
+        .await
+        .expect("the old store must build")
+        .with_alias_candidates(vec![phrase.clone()]);
+    let state = AppState::new(old_store.clone());
+    fake.hold(Gate::HeadObject);
+
+    let first_phrase = phrase.clone();
+    let first = tokio::spawn(async move {
+        old_store
+            .store_text(b"first", None, None, None)
+            .await
+            .map(|stored| stored.words)
+    });
+    fake.wait_until_blocked(Gate::HeadObject).await;
+    assert_eq!(
+        fake.requests().iter().filter(|r| r.method == "HEAD").count(),
+        1,
+        "the old store must hold the alias lock at its alias probe"
+    );
+
+    reload_with_config(&state, fake.config(), "127.0.0.1:8080")
+        .await
+        .expect("the reload must succeed");
+    let new_store = state.store();
+    let new_store = (*new_store)
+        .clone()
+        .with_alias_candidates(vec![first_phrase.clone()]);
+    let second = tokio::spawn(async move {
+        new_store
+            .store_text(b"second", None, None, None)
+            .await
+            .map(|stored| stored.words)
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        fake.requests().iter().filter(|r| r.method == "HEAD").count(),
+        1,
+        "a request on the new snapshot must wait for the old snapshot's alias claim"
+    );
+
+    fake.release();
+    assert!(
+        first
+            .await
+            .expect("the first task must finish")
+            .is_ok(),
+        "the first upload must complete"
+    );
+    let _ = second.await.expect("the second task must finish");
 }
 
 #[tokio::test]

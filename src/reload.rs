@@ -167,6 +167,8 @@ pub fn spawn_file_watcher(paths: Vec<PathBuf>, state: AppState, bound_addr: Stri
             if current == last {
                 continue;
             }
+            let prior_watched = watched.clone();
+            let prior_stamps = current;
             match reload_from_file(&env_file, &state, &bound_addr).await {
                 Ok(report) => log_reload(&report, &state.store()),
                 Err(error) => tracing::error!(
@@ -174,9 +176,13 @@ pub fn spawn_file_watcher(paths: Vec<PathBuf>, state: AppState, bound_addr: Stri
                 ),
             }
             // A reload can change the set of secret files. Follow the new
-            // set even when the reload failed, so a later fix is seen.
-            watched = Config::watch_paths(&env_file);
-            last = file_stamps(&watched);
+            // set even when the reload failed, so a later fix is seen. For
+            // paths that stay watched, keep the pre-reload stamp as the
+            // baseline: a write that landed during the reload must trigger
+            // another reload instead of being treated as handled.
+            let next_watched = Config::watch_paths(&env_file);
+            last = next_watch_baseline(&prior_watched, &prior_stamps, &next_watched);
+            watched = next_watched;
         }
     });
 }
@@ -202,6 +208,29 @@ fn log_reload(report: &ReloadReport, store: &Store) {
 struct FileStamp {
     modified: Option<SystemTime>,
     len: u64,
+}
+
+/// Build the stamp baseline after one reload attempt.
+///
+/// Paths that were already watched keep the stamp captured before the
+/// reload, so a write that landed while the reload ran is detected on
+/// the next tick. A newly watched path has no prior stamp; an existing
+/// one gets a baseline that forces one more reload, so a change during
+/// the transition is never missed.
+fn next_watch_baseline(
+    prior_watched: &[PathBuf],
+    prior_stamps: &[Option<FileStamp>],
+    next_watched: &[PathBuf],
+) -> Vec<Option<FileStamp>> {
+    next_watched
+        .iter()
+        .map(|path| {
+            prior_watched
+                .iter()
+                .position(|prior| prior == path)
+                .and_then(|prior_index| prior_stamps.get(prior_index).copied().flatten())
+        })
+        .collect()
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
@@ -349,6 +378,12 @@ fn changed_fields(old: &Config, new: &Config) -> Vec<&'static str> {
     }
     if old.contact != new.contact {
         changed.push("DAYFLY_CONTACT");
+    }
+    if old.s3_force_path_style != new.s3_force_path_style {
+        changed.push("S3_FORCE_PATH_STYLE");
+    }
+    if old.log_raw_paste_ids != new.log_raw_paste_ids {
+        changed.push("DAYFLY_LOG_RAW_PASTE_IDS");
     }
     if old.aup_url != new.aup_url {
         changed.push("DAYFLY_AUP_URL");
