@@ -2768,3 +2768,35 @@ async fn ui_form_auth_and_origin_checks_run_before_reading_the_body() {
         "a bad origin polled the body"
     );
 }
+
+#[tokio::test]
+async fn ui_delete_paste_token_works_with_bearer_auth_configured() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.http_bearer_token = Some("secret".to_string());
+    config.paste_tokens = true;
+    let store = Store::from_config(config)
+        .await
+        .expect("the token store must build");
+    let stored = store
+        .store_text(b"body", None, None, None)
+        .await
+        .expect("the paste must store");
+    let token = stored
+        .paste_token
+        .clone()
+        .expect("a paste token must exist");
+    let id = stored.id.clone();
+    let app = common::app(store);
+
+    let body = format!("id={id}&paste_token={token}").into_bytes();
+    let request = common::request("POST", "/ui/delete", &form_headers(body.len()), body);
+    let (status, _, response) = common::send(&app, request).await;
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "a valid paste token must delete through the UI with bearer auth configured: {}",
+        html_text(&response)
+    );
+    assert!(fake.object(&format!("pastes/{id}")).is_none());
+}

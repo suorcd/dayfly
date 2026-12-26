@@ -6039,8 +6039,12 @@ async fn a_persistent_abort_failure_logs_the_key_hash_and_upload_id() {
         "the raw key must not be logged: {logs}"
     );
     assert!(
-        logs.contains("upload_id=upload-1"),
-        "the upload ID must be logged: {logs}"
+        logs.contains("upload_id=sha256:"),
+        "the upload ID must be logged as a hash: {logs}"
+    );
+    assert!(
+        !logs.contains("upload_id=upload-1"),
+        "the raw upload ID must not be logged by default: {logs}"
     );
 }
 

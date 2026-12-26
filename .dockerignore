@@ -1,0 +1,11 @@
+# Docker build context hygiene
+.git
+.direnv/
+target/
+result
+result-*
+
+# Local environment files and local deployment secrets
+.env
+deploy/*.env
+!deploy/*.env.example

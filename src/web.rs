@@ -2249,8 +2249,10 @@ pub fn ui_router(state: AppState) -> Router<AppState> {
 async fn ui_form_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let store = state.store();
     let headers = request.headers().clone();
-    if let Err(resp) = check_auth(&store, &headers) {
-        return resp;
+    if !store.config.paste_tokens {
+        if let Err(resp) = check_auth(&store, &headers) {
+            return resp;
+        }
     }
     if !same_origin_allowed(&headers) {
         return forbidden_page();

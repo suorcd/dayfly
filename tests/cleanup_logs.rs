@@ -118,6 +118,14 @@ async fn cleanup_report_multipart_failure_logs_the_key_hash() {
         logs.contains("key=sha256:"),
         "the key must still be logged as a hash: {logs}"
     );
+    assert!(
+        logs.contains("upload_id=sha256:"),
+        "the upload ID must be logged as a hash: {logs}"
+    );
+    assert!(
+        !logs.contains("upload-bad"),
+        "the raw upload ID must not appear in default logs: {logs}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]

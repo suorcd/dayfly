@@ -847,7 +847,8 @@ async fn upload_dispatch(
         .get::<ClientAddr>()
         .map(|address| address.0.to_string());
     let content_type = header_str(&headers, CONTENT_TYPE.as_str()).unwrap_or_default();
-    if content_type.starts_with("multipart/form-data") {
+    let media_type = content_type.split(';').next().unwrap_or("").trim();
+    if media_type.eq_ignore_ascii_case("multipart/form-data") {
         match Multipart::from_request(req, &()).await {
             Ok(multipart) => {
                 multipart_inner(store, headers, query, multipart, created_by, peer_trusted).await
@@ -1055,13 +1056,13 @@ async fn multipart_inner(
             let body_read_timeout = store.config.http_body_read_timeout_seconds;
             let stream = futures::stream::unfold(field, |mut f| async move {
                 let chunk = if body_read_timeout == 0 {
-                    f.chunk().await.map_err(|e| StoreError::Io(e.to_string()))
+                    f.chunk().await.map_err(|_| StoreError::RequestBody)
                 } else {
                     match tokio::time::timeout(Duration::from_secs(body_read_timeout), f.chunk())
                         .await
                     {
                         Ok(Ok(chunk)) => Ok(chunk),
-                        Ok(Err(e)) => Err(StoreError::Io(e.to_string())),
+                        Ok(Err(_)) => Err(StoreError::RequestBody),
                         Err(_) => Err(StoreError::RequestTimeout(
                             "request body read timed out".to_string(),
                         )),
@@ -1120,9 +1121,7 @@ async fn multipart_inner(
             }
         }
     }
-    error_response(StoreError::InvalidId(
-        "multipart upload requires a 'file' field".into(),
-    ))
+    bad_request("multipart upload requires a 'file' field".to_string())
 }
 
 async fn meta_inner(state: &AppState, headers: &HeaderMap, id: &str) -> Response {

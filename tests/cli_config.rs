@@ -252,6 +252,10 @@ fn env_file_name_is_gitignored() {
         ignore.lines().any(|line| line.trim() == ".env"),
         "the .env name must be ignored"
     );
+    assert!(
+        ignore.lines().any(|line| line.trim() == "deploy/*.env"),
+        "deployment env files must be ignored"
+    );
 }
 
 fn init_file(path: &std::path::Path) {

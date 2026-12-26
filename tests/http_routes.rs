@@ -4790,3 +4790,54 @@ async fn the_human_delete_form_does_not_bypass_paste_tokens() {
         "the UI must not delete without a token"
     );
 }
+
+#[tokio::test]
+async fn multipart_missing_file_reports_invalid_request() {
+    let fake = FakeS3::start().await;
+    let app = common::app(fake.store().await);
+    let boundary = "missing-file";
+    let body = common::multipart_fields_only(boundary, &[("title", "no file")]);
+    let headers = [
+        (
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        ),
+        ("content-length", body.len().to_string()),
+    ];
+    let request = common::request("POST", "/upload?format=json", &headers, body);
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let value = common::json_body(&body);
+    assert_eq!(value["code"], "invalid_request");
+}
+
+#[tokio::test]
+async fn multipart_media_type_is_case_insensitive() {
+    let fake = FakeS3::start().await;
+    let app = common::app(fake.store().await);
+    let boundary = "mixed-case";
+    let body = common::multipart_body(
+        boundary,
+        Some("note.txt"),
+        Some("text/plain"),
+        b"hello case",
+        &[],
+    );
+    let headers = [
+        (
+            "content-type",
+            format!("MuLtIpArT/FoRm-DaTa; boundary={boundary}"),
+        ),
+        ("content-length", body.len().to_string()),
+    ];
+    let request = common::request("POST", "/upload?format=json", &headers, body);
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let value = common::json_body(&body);
+    assert_eq!(value["filename"], "note.txt");
+}

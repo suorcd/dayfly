@@ -51,6 +51,7 @@
             # the same inputs the nixpkgs crate override uses for the
             # per-crate build.
             nativeBuildInputs = [ pkgs.pkg-config ];
+            nativeCheckInputs = [ pkgs.git ];
             buildInputs = [ pkgs.aws-lc ];
           };
           # Local cleanup for the current checkout. It removes the result
@@ -61,6 +62,7 @@
             runtimeInputs = [
               pkgs.coreutils
               pkgs.findutils
+              pkgs.git
             ];
             text = builtins.readFile ./scripts/clean.sh;
           };
