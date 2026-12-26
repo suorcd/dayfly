@@ -962,8 +962,6 @@ pub(crate) fn is_text_content_type(content_type: &str) -> bool {
 struct SearchLine<'a> {
     /// Absolute start offset in the joined paste.
     start: u64,
-    /// Absolute offset just after the newline, or the end of the paste.
-    end: u64,
     text: &'a [u8],
 }
 
@@ -980,11 +978,7 @@ fn split_search_lines(bytes: &[u8], base: u64) -> Vec<SearchLine<'_>> {
         if text.ends_with(b"\r") {
             text = &text[..text.len() - 1];
         }
-        lines.push(SearchLine {
-            start,
-            end: base + index as u64 + 1,
-            text,
-        });
+        lines.push(SearchLine { start, text });
         start = base + index as u64 + 1;
         cursor = index + 1;
     }
@@ -993,11 +987,7 @@ fn split_search_lines(bytes: &[u8], base: u64) -> Vec<SearchLine<'_>> {
         if text.ends_with(b"\r") {
             text = &text[..text.len() - 1];
         }
-        lines.push(SearchLine {
-            start,
-            end: base + bytes.len() as u64,
-            text,
-        });
+        lines.push(SearchLine { start, text });
     }
     lines
 }
@@ -4344,58 +4334,59 @@ impl Store {
                 limit: prefix_limit,
             });
         }
-        let prefix_newlines = self.count_newlines(&meta.plan(), 0, after).await?;
-        let bytes = if after < scan_end {
-            self.fetch_range_with_plan(&meta.plan(), after, scan_end - 1)
-                .await?
-        } else {
-            Vec::new()
-        };
-        let lines = split_search_lines(&bytes, after);
-        let mut hits = Vec::new();
-        let mut truncated = false;
-        let mut last_line_end = scan_end;
-        'lines: for (index, line) in lines.iter().enumerate() {
-            if hits.len() >= max_matches {
-                truncated = true;
-                break;
+        let (prefix_newlines, mut bytes) = self
+            .search_prefix(&meta.plan(), after, context_lines)
+            .await?;
+        let base = after - bytes.len() as u64;
+        if after < scan_end {
+            let window = self
+                .fetch_range_with_plan(&meta.plan(), after, scan_end - 1)
+                .await?;
+            if bytes.is_empty() {
+                bytes = window;
+            } else {
+                bytes.extend_from_slice(&window);
             }
-            let matches: Vec<(usize, usize)> = re
-                .find_iter(line.text)
-                .map(|m| (m.start(), m.end()))
-                .collect();
-            for (start, end) in matches {
-                if hits.len() >= max_matches {
-                    truncated = true;
+        }
+        let lines = split_search_lines(&bytes, base);
+        let preceding = prefix_newlines.min(context_lines as u64) as usize;
+        let mut hits = Vec::new();
+        let mut next_offset = (scan_end < total).then_some(scan_end);
+        'lines: for (index, line) in lines.iter().enumerate().skip(preceding) {
+            let cursor = after.saturating_sub(line.start) as usize;
+            for found in re.find_iter(line.text) {
+                let offset = line.start + found.start() as u64;
+                // A match can start in the previous window and finish in this one.
+                if found.start() < cursor
+                    && (found.end() <= cursor
+                        || re
+                            .find_at(&line.text[..cursor], found.start())
+                            .is_some_and(|old| old.start() == found.start()))
+                {
+                    continue;
+                }
+                // Only the next window can confirm a boundary at the byte limit.
+                if offset == scan_end && scan_end < total {
+                    continue;
+                }
+                if hits.len() == max_matches {
+                    next_offset = Some(offset);
                     break 'lines;
                 }
                 let (preview, ranges) =
-                    build_search_preview(&lines, index, start, end, context_lines);
+                    build_search_preview(&lines, index, found.start(), found.end(), context_lines);
                 hits.push(SearchHit {
-                    line: prefix_newlines + 1 + index as u64,
+                    line: prefix_newlines + 1 + (index - preceding) as u64,
                     byte_offset: line.start,
                     preview,
                     ranges,
                 });
-                last_line_end = line.end;
             }
         }
-        if scan_end < total {
-            truncated = true;
-        }
-        let next_offset = if truncated {
-            Some(if hits.is_empty() {
-                scan_end
-            } else {
-                last_line_end
-            })
-        } else {
-            None
-        };
         Ok(SearchResult {
             hits,
             scanned_bytes: scan_end.saturating_sub(after),
-            truncated,
+            truncated: next_offset.is_some(),
             next_offset,
         })
     }
@@ -4440,24 +4431,37 @@ impl Store {
             .await
     }
 
-    /// Count newlines in `start..end`. The caller bounds the range:
-    /// [`Self::search_text`] rejects an `after_offset` past
-    /// [`Config::search_prefix_max_bytes`] before it calls this.
-    async fn count_newlines(
+    /// Count newlines before the cursor. Keep the start of the current line
+    /// and the requested context so that match ranges and regex anchors stay valid.
+    async fn search_prefix(
         &self,
         plan: &SegmentPlan,
-        start: u64,
         end: u64,
-    ) -> Result<u64, StoreError> {
+        context: usize,
+    ) -> Result<(u64, Vec<u8>), StoreError> {
         let mut count = 0u64;
-        let mut cur = start;
+        let mut prefix = Vec::new();
+        let mut cur = 0;
         while cur < end {
             let chunk_end = (cur + MULTIPART_CHUNK_BYTES as u64 - 1).min(end - 1);
             let bytes = self.fetch_range_with_plan(plan, cur, chunk_end).await?;
-            count += bytes.iter().filter(|byte| **byte == b'\n').count() as u64;
+            let newlines = bytes.iter().filter(|byte| **byte == b'\n').count();
+            count += newlines as u64;
+            prefix.extend_from_slice(&bytes);
+            if newlines > 0 {
+                if let Some((last, _)) = prefix
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, byte)| **byte == b'\n')
+                    .nth(context)
+                {
+                    prefix.drain(..=last);
+                }
+            }
             cur = chunk_end + 1;
         }
-        Ok(count)
+        Ok((count, prefix))
     }
 
     /// Find the byte offsets of an inclusive line range.
