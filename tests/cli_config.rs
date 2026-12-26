@@ -270,6 +270,93 @@ fn init_file(path: &std::path::Path) {
 }
 
 #[test]
+fn config_init_ignores_a_malformed_existing_config() {
+    let dir = temp_config_dir("init-from-broken");
+    std::fs::create_dir_all(&dir).expect("the directory must be creatable");
+    let broken = dir.join("bad.env");
+    let out = dir.join("new.env");
+    std::fs::write(&broken, "BROKEN LINE\n").expect("the broken file must be writable");
+
+    let output = command()
+        .arg("--config")
+        .arg(&broken)
+        .arg("config")
+        .arg("init")
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .expect("config init must run");
+    assert!(
+        output.status.success(),
+        "config init must not parse the old file: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out.exists(), "config init must write the requested file");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn config_init_force_replaces_a_malformed_config() {
+    let dir = temp_config_dir("init-force-broken");
+    std::fs::create_dir_all(&dir).expect("the directory must be creatable");
+    let path = dir.join("dayfly.env");
+    std::fs::write(&path, "DAYFLY_LOG_FORMAT=xml\n").expect("the broken file must be writable");
+
+    let output = command()
+        .arg("--config")
+        .arg(&path)
+        .arg("config")
+        .arg("init")
+        .arg("--force")
+        .output()
+        .expect("config init must run");
+    assert!(
+        output.status.success(),
+        "config init --force must repair a malformed file: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(std::fs::read_to_string(&path)
+        .expect("the replaced file must exist")
+        .contains("S3_BUCKET=pastebin-test"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn config_check_rejects_a_blank_process_token_with_an_env_file() {
+    let dir = temp_config_dir("check-blank-token");
+    std::fs::create_dir_all(&dir).expect("the directory must be creatable");
+    let path = dir.join("dayfly.env");
+    std::fs::write(
+        &path,
+        "S3_ENDPOINT=https://s3.example.invalid\n\
+         S3_BUCKET=bucket\n\
+         S3_ACCESS_KEY_ID=key\n\
+         S3_SECRET_ACCESS_KEY=secret\n\
+         DAYFLY_HTTP_BEARER_TOKEN=file-token\n",
+    )
+    .expect("the env file must be writable");
+
+    let output = command()
+        .env("DAYFLY_HTTP_BEARER_TOKEN", "   ")
+        .arg("--config")
+        .arg(&path)
+        .arg("config")
+        .arg("check")
+        .output()
+        .expect("config check must run");
+    assert!(
+        !output.status.success(),
+        "a set-but-blank process token must fail the check"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("DAYFLY_HTTP_BEARER_TOKEN"),
+        "the error must name the variable: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn config_check_accepts_a_generated_file_and_prints_every_name() {
     let dir = temp_config_dir("check-valid");
     let path = dir.join("dayfly.env");

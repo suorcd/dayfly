@@ -600,6 +600,15 @@ fn print_cleanup_report(report: &CleanupReport, dry_run: bool, log_raw: bool) {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let (config_path, explicit) = resolve_config_path(cli.config);
+    // `config init` writes a new file and never reads the old one. Return
+    // before the log format parser so a malformed old config cannot block
+    // creating or replacing it.
+    if let Some(Command::Config {
+        action: ConfigAction::Init { out, force },
+    }) = &cli.command
+    {
+        return init_config_file(out.clone().or(config_path.clone()), *force);
+    }
     let checking = matches!(
         &cli.command,
         Some(Command::Config {

@@ -541,6 +541,10 @@ fn endpoint_must_use_http_or_https() {
         "ftp://s3.example.invalid",
         "s3.example.invalid:3900",
         "https:/missing-slash",
+        "http://",
+        "https:///path",
+        "http://?query",
+        "http://exa mple",
     ] {
         clear_env();
         set_required();
@@ -552,6 +556,43 @@ fn endpoint_must_use_http_or_https() {
             matches!(error, ConfigError::BadEndpoint),
             "{endpoint} must be rejected, got {error}"
         );
+    }
+}
+
+#[test]
+fn http_bind_must_be_a_host_and_port() {
+    let _guard = lock_env();
+    for value in [
+        "not-an-address",
+        "127.0.0.1",
+        "localhost:not-a-port",
+        "[::1]",
+        "::1:8080",
+        "host:70000",
+        "http://127.0.0.1:8080",
+    ] {
+        clear_env();
+        set_required();
+        env::set_var("DAYFLY_HTTP_BIND", value);
+        let error = Config::from_env()
+            .err()
+            .unwrap_or_else(|| panic!("{value:?} must be rejected"));
+        assert!(
+            matches!(error, ConfigError::Invalid(ref name, _) if name == "DAYFLY_HTTP_BIND"),
+            "{value:?} gave {error:?}"
+        );
+    }
+    for value in [
+        "127.0.0.1:0",
+        "localhost:8080",
+        "[::1]:9090",
+        "dayfly.k.ser.ink:443",
+    ] {
+        clear_env();
+        set_required();
+        env::set_var("DAYFLY_HTTP_BIND", value);
+        let config = Config::from_env().unwrap_or_else(|error| panic!("{value:?} gave {error}"));
+        assert_eq!(config.http_bind, value);
     }
 }
 
@@ -750,6 +791,33 @@ fn blank_bearer_token_is_rejected() {
             "value {value:?} gave {error}"
         );
     }
+}
+
+#[test]
+fn blank_process_bearer_token_wins_over_the_env_file() {
+    let _guard = lock_env();
+    clear_env();
+    let path = temp_env_file("blank-bearer-with-file");
+    std::fs::write(
+        &path,
+        "S3_ENDPOINT=https://s3.example.invalid\n\
+         S3_BUCKET=file-bucket\n\
+         S3_ACCESS_KEY_ID=file-key\n\
+         S3_SECRET_ACCESS_KEY=file-secret\n\
+         DAYFLY_HTTP_BEARER_TOKEN=file-token\n",
+    )
+    .expect("temporary config file must be writable");
+    env::set_var("DAYFLY_HTTP_BEARER_TOKEN", "   ");
+
+    let error = match Config::from_env_file(Some(&path)) {
+        Ok(_) => panic!("a set-but-blank process token must fail even with a token in the file"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, ConfigError::Invalid(ref name, _) if name == "DAYFLY_HTTP_BEARER_TOKEN"),
+        "got {error:?}"
+    );
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
