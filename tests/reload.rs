@@ -438,6 +438,7 @@ async fn reload_ignores_the_bind_and_other_startup_only_settings() {
     new_config.http_max_in_flight = 10;
     new_config.http_max_uploads = 2;
     new_config.http_max_search_list = 2;
+    new_config.http_max_buffered_bytes = 1024;
 
     let report = reload_with_config(&state, new_config, "127.0.0.1:8080")
         .await
@@ -449,6 +450,7 @@ async fn reload_ignores_the_bind_and_other_startup_only_settings() {
         "DAYFLY_HTTP_MAX_IN_FLIGHT",
         "DAYFLY_HTTP_MAX_UPLOADS",
         "DAYFLY_HTTP_MAX_SEARCH_LIST",
+        "DAYFLY_HTTP_MAX_BUFFERED_BYTES",
     ] {
         assert!(
             report
@@ -473,6 +475,10 @@ async fn reload_ignores_the_bind_and_other_startup_only_settings() {
     assert_eq!(
         state.store().config.http_max_search_list,
         old.http_max_search_list
+    );
+    assert_eq!(
+        state.store().config.http_max_buffered_bytes,
+        old.http_max_buffered_bytes
     );
 }
 

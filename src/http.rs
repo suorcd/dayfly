@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -104,6 +104,57 @@ pub struct InFlightLimits {
     global: Option<Arc<Semaphore>>,
     uploads: Option<Arc<Semaphore>>,
     search_list: Option<Arc<Semaphore>>,
+    buffered: Option<Arc<ByteBudget>>,
+}
+
+/// The process-wide byte budget for in-flight buffered request work.
+struct ByteBudget {
+    limit: u64,
+    used: Mutex<u64>,
+}
+
+/// One reserved slice of the in-flight buffered byte budget.
+pub(crate) struct BufferedBytesGuard {
+    budget: Option<Arc<ByteBudget>>,
+    bytes: u64,
+}
+
+impl ByteBudget {
+    fn new(limit: u64) -> Option<Arc<Self>> {
+        (limit > 0).then(|| {
+            Arc::new(Self {
+                limit,
+                used: Mutex::new(0),
+            })
+        })
+    }
+
+    fn try_reserve(self: &Arc<Self>, bytes: u64) -> Option<BufferedBytesGuard> {
+        let mut used = self
+            .used
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if used.saturating_add(bytes) > self.limit {
+            return None;
+        }
+        *used += bytes;
+        Some(BufferedBytesGuard {
+            budget: Some(Arc::clone(self)),
+            bytes,
+        })
+    }
+}
+
+impl Drop for BufferedBytesGuard {
+    fn drop(&mut self) {
+        if let Some(budget) = &self.budget {
+            let mut used = budget
+                .used
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *used = used.saturating_sub(self.bytes);
+        }
+    }
 }
 
 /// Build one semaphore, or `None` when the limit disables the cap.
@@ -121,6 +172,7 @@ impl InFlightLimits {
             global: cap_semaphore(config.http_max_in_flight),
             uploads: cap_semaphore(config.http_max_uploads),
             search_list: cap_semaphore(config.http_max_search_list),
+            buffered: ByteBudget::new(config.http_max_buffered_bytes),
         }
     }
 }
@@ -182,6 +234,20 @@ impl AppState {
     /// Replace the store after a successful reload.
     pub fn replace_store(&self, store: Store) {
         self.store.replace(store);
+    }
+
+    /// Reserve bytes of in-flight buffered work.
+    ///
+    /// Returns `None` when the configured budget would be exceeded. A
+    /// zero budget returns a guard that does nothing.
+    pub(crate) fn reserve_buffered(&self, bytes: u64) -> Option<BufferedBytesGuard> {
+        match &self.in_flight.buffered {
+            Some(budget) => budget.try_reserve(bytes),
+            None => Some(BufferedBytesGuard {
+                budget: None,
+                bytes: 0,
+            }),
+        }
     }
 }
 
@@ -801,6 +867,72 @@ async fn upload_dispatch(
             tags,
             created_by,
         };
+        if text_paste {
+            if let Some(len) = known_length {
+                if len > max_bytes {
+                    return upload_error_response(
+                        StoreError::TooLarge { limit: max_bytes },
+                        text_paste,
+                    );
+                }
+            }
+            let mut stream = Box::pin(stream);
+            let mut guards = Vec::new();
+            if let Some(len) = known_length {
+                let Some(guard) = state.reserve_buffered(len) else {
+                    return buffered_limit_response();
+                };
+                guards.push(guard);
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk = match chunk {
+                    Ok(chunk) => chunk,
+                    Err(e) => return upload_error_response(e, text_paste),
+                };
+                let new_len = body.len() as u64 + chunk.len() as u64;
+                if new_len > max_bytes {
+                    return upload_error_response(
+                        StoreError::TooLarge { limit: max_bytes },
+                        text_paste,
+                    );
+                }
+                if let Some(expected) = known_length {
+                    if new_len > expected {
+                        return upload_error_response(
+                            StoreError::LengthMismatch {
+                                expected,
+                                actual: new_len,
+                            },
+                            text_paste,
+                        );
+                    }
+                } else {
+                    let Some(guard) = state.reserve_buffered(chunk.len() as u64) else {
+                        return buffered_limit_response();
+                    };
+                    guards.push(guard);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            if let Some(expected) = known_length {
+                let actual = body.len() as u64;
+                if actual != expected {
+                    return upload_error_response(
+                        StoreError::LengthMismatch { expected, actual },
+                        text_paste,
+                    );
+                }
+            }
+            let response = match store.store_text_with_fields(&body, &fields, ttl).await {
+                Ok(stored) => {
+                    upload_response(&headers, &query, &store.config, peer_trusted, &stored)
+                }
+                Err(e) => upload_error_response(e, text_paste),
+            };
+            drop(guards);
+            return response;
+        }
         match store
             .store_stream_with_fields(Box::pin(stream), &fields, ttl, known_length, max_bytes)
             .await
@@ -1021,6 +1153,13 @@ async fn search_inner(
             .get("after_offset")
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(0),
+    };
+    let search_budget = store
+        .config
+        .search_max_bytes
+        .saturating_add(store.config.search_prefix_max_bytes);
+    let Some(_buffered) = state.reserve_buffered(search_budget) else {
+        return buffered_limit_response();
     };
     match store.search_text(id, text, options).await {
         Ok(result) => Json(serde_json::json!({
@@ -1866,6 +2005,20 @@ fn in_flight_limit_response() -> Response {
         .into_response()
 }
 
+/// Refuse buffered work when the configured byte budget is full.
+pub(crate) fn buffered_limit_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(RETRY_AFTER, HeaderValue::from_static("1"))],
+        Json(serde_json::json!({
+            "error": "too much buffered work in flight",
+            "code": "buffered_limit",
+            "retry_after_seconds": 1,
+        })),
+    )
+        .into_response()
+}
+
 /// Refuse a request when the process already holds too many.
 ///
 /// The global cap is tried first, then the cap for the request class,
@@ -2258,6 +2411,13 @@ async fn append_inner(state: &AppState, headers: &HeaderMap, id: &str, req: Requ
         }
     }
     let mut stream = req.into_body().into_data_stream();
+    let mut guards = Vec::new();
+    if let Some(len) = known_length {
+        let Some(guard) = state.reserve_buffered(len) else {
+            return buffered_limit_response();
+        };
+        guards.push(guard);
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = if body_read_timeout == 0 {
         stream.next().await
@@ -2275,8 +2435,22 @@ async fn append_inner(state: &AppState, headers: &HeaderMap, id: &str, req: Requ
             Ok(chunk) => chunk,
             Err(e) => return error_response(StoreError::Io(e.to_string())),
         };
-        if u64::try_from(bytes.len().saturating_add(chunk.len())).unwrap_or(u64::MAX) > limit {
+        let new_len = u64::try_from(bytes.len().saturating_add(chunk.len())).unwrap_or(u64::MAX);
+        if new_len > limit {
             return error_response(StoreError::TooLarge { limit });
+        }
+        if let Some(expected) = known_length {
+            if new_len > expected {
+                return error_response(StoreError::LengthMismatch {
+                    expected,
+                    actual: new_len,
+                });
+            }
+        } else {
+            let Some(guard) = state.reserve_buffered(chunk.len() as u64) else {
+                return buffered_limit_response();
+            };
+            guards.push(guard);
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -2513,6 +2687,7 @@ pub fn service_info(store: &Store) -> serde_json::Value {
             "http_max_in_flight": config.http_max_in_flight,
             "http_max_uploads": config.http_max_uploads,
             "http_max_search_list": config.http_max_search_list,
+            "http_max_buffered_bytes": config.http_max_buffered_bytes,
             "s3_connect_timeout_seconds": config.s3_connect_timeout_seconds,
             "s3_read_timeout_seconds": config.s3_read_timeout_seconds,
             "s3_operation_timeout_seconds": config.s3_operation_timeout_seconds,
@@ -2681,6 +2856,7 @@ mod tests {
             http_max_in_flight: 256,
             http_max_uploads: 32,
             http_max_search_list: 32,
+            http_max_buffered_bytes: 0,
             s3_connect_timeout_seconds: 5,
             s3_read_timeout_seconds: 30,
             s3_operation_timeout_seconds: 120,

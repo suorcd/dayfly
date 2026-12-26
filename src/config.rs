@@ -335,6 +335,14 @@ pub struct Config {
     /// A search is a `GET .../search` route. A listing is
     /// `GET /v1/pastes`. A request above the cap fails with 503.
     pub http_max_search_list: u32,
+    /// Maximum bytes of in-flight buffered work across HTTP handlers.
+    /// Zero disables the budget. Default: 0.
+    ///
+    /// The budget covers raw text upload buffers, append buffers,
+    /// URL-encoded text form bodies, and search reads. A request that
+    /// would pass the budget fails with 503 and code
+    /// `buffered_limit`.
+    pub http_max_buffered_bytes: u64,
     /// Longest time, in seconds, to open a connection to the S3
     /// endpoint. Must be positive. Default: 5.
     pub s3_connect_timeout_seconds: u64,
@@ -722,6 +730,12 @@ pub const CONFIG_FIELDS: &[ConfigField] = &[
         value: Some("32"),
         required: false,
         help: "Maximum searches and listings in flight at once; 0 disables the cap",
+    },
+    ConfigField {
+        name: "DAYFLY_HTTP_MAX_BUFFERED_BYTES",
+        value: Some("0"),
+        required: false,
+        help: "Maximum bytes of in-flight buffered work; 0 disables the budget",
     },
     ConfigField {
         name: "DAYFLY_S3_CONNECT_TIMEOUT_SECONDS",
@@ -2312,6 +2326,15 @@ impl Config {
             ),
             32,
         );
+        let http_max_buffered_bytes = record(
+            &mut faults,
+            optional_u64(
+                &lookup,
+                "DAYFLY_HTTP_MAX_BUFFERED_BYTES",
+                field_u64("DAYFLY_HTTP_MAX_BUFFERED_BYTES", 0),
+            ),
+            0,
+        );
         // An S3 timeout of zero would disable a bound that must stay on:
         // a stalled endpoint must fail instead of holding a task. A zero
         // value is a fault, not a disable switch.
@@ -2462,6 +2485,7 @@ impl Config {
                 http_max_in_flight,
                 http_max_uploads,
                 http_max_search_list,
+                http_max_buffered_bytes,
                 s3_connect_timeout_seconds,
                 s3_read_timeout_seconds,
                 s3_operation_timeout_seconds,
@@ -2544,7 +2568,7 @@ impl Config {
     /// A log-safe summary: endpoint host scheme and bucket only, never keys.
     pub fn safe_summary(&self) -> String {
         format!(
-            "bucket={} endpoint_scheme={} region={} s3_force_path_style={} max_text_bytes={} max_file_bytes={} max_paste_bytes={} multipart_abort_after_seconds={} cleanup_interval_seconds={} cleanup_on_startup={} search_max_bytes={} search_prefix_max_bytes={} alias_words={} default_ttl_days={} list_default_days={} retention_by_size={} retention_min_days={} retention_max_days={} show_words={} show_internal_paths={} inline_pdf={} view_line_numbers={} trusted_proxies={} write_requires_token={} list_requires_token={} paste_tokens={} expose_creator_addr={} rate_limit_per_minute={} http_request_timeout_seconds={} http_body_read_timeout_seconds={} http_body_write_timeout_seconds={} http_max_in_flight={} http_max_uploads={} http_max_search_list={} s3_connect_timeout_seconds={} s3_read_timeout_seconds={} s3_operation_timeout_seconds={} log_format={} log_raw_paste_ids={} metrics_bind={} metrics_allowed_networks={} mcp_local_root={} favicon={} robots_txt={} security_txt={}",
+            "bucket={} endpoint_scheme={} region={} s3_force_path_style={} max_text_bytes={} max_file_bytes={} max_paste_bytes={} multipart_abort_after_seconds={} cleanup_interval_seconds={} cleanup_on_startup={} search_max_bytes={} search_prefix_max_bytes={} alias_words={} default_ttl_days={} list_default_days={} retention_by_size={} retention_min_days={} retention_max_days={} show_words={} show_internal_paths={} inline_pdf={} view_line_numbers={} trusted_proxies={} write_requires_token={} list_requires_token={} paste_tokens={} expose_creator_addr={} rate_limit_per_minute={} http_request_timeout_seconds={} http_body_read_timeout_seconds={} http_body_write_timeout_seconds={} http_max_in_flight={} http_max_uploads={} http_max_search_list={} http_max_buffered_bytes={} s3_connect_timeout_seconds={} s3_read_timeout_seconds={} s3_operation_timeout_seconds={} log_format={} log_raw_paste_ids={} metrics_bind={} metrics_allowed_networks={} mcp_local_root={} favicon={} robots_txt={} security_txt={}",
             self.bucket,
             if self.endpoint.starts_with("https://") {
                 "https"
@@ -2583,6 +2607,7 @@ impl Config {
             self.http_max_in_flight,
             self.http_max_uploads,
             self.http_max_search_list,
+            self.http_max_buffered_bytes,
             self.s3_connect_timeout_seconds,
             self.s3_read_timeout_seconds,
             self.s3_operation_timeout_seconds,
@@ -2970,6 +2995,7 @@ mod tests {
             http_max_in_flight: 256,
             http_max_uploads: 32,
             http_max_search_list: 32,
+            http_max_buffered_bytes: 0,
             s3_connect_timeout_seconds: 5,
             s3_read_timeout_seconds: 30,
             s3_operation_timeout_seconds: 120,
@@ -3127,6 +3153,7 @@ mod tests {
         assert_eq!(config.http_max_in_flight, 256);
         assert_eq!(config.http_max_uploads, 32);
         assert_eq!(config.http_max_search_list, 32);
+        assert_eq!(config.http_max_buffered_bytes, 0);
     }
 
     #[test]
@@ -3135,10 +3162,15 @@ mod tests {
         pairs.push(("DAYFLY_HTTP_MAX_IN_FLIGHT".to_string(), "10".to_string()));
         pairs.push(("DAYFLY_HTTP_MAX_UPLOADS".to_string(), "0".to_string()));
         pairs.push(("DAYFLY_HTTP_MAX_SEARCH_LIST".to_string(), "4".to_string()));
+        pairs.push((
+            "DAYFLY_HTTP_MAX_BUFFERED_BYTES".to_string(),
+            "1048576".to_string(),
+        ));
         let config = Config::from_lookup(lookup_from(&pairs)).expect("cap config");
         assert_eq!(config.http_max_in_flight, 10);
         assert_eq!(config.http_max_uploads, 0);
         assert_eq!(config.http_max_search_list, 4);
+        assert_eq!(config.http_max_buffered_bytes, 1_048_576);
     }
 
     #[test]

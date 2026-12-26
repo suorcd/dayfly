@@ -2079,6 +2079,15 @@ async fn text_body_limit(
     let store = state.store();
     let limit = text_form_body_limit(store.config.max_text_paste_bytes());
     DefaultBodyLimit::max(limit).apply(&mut request);
+    let reserve = request
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(limit as u64);
+    let Some(_buffered) = state.reserve_buffered(reserve) else {
+        return crate::http::buffered_limit_response();
+    };
     next.run(request).await
 }
 
@@ -2155,6 +2164,7 @@ mod tests {
             http_max_in_flight: 256,
             http_max_uploads: 32,
             http_max_search_list: 32,
+            http_max_buffered_bytes: 0,
             s3_connect_timeout_seconds: 5,
             s3_read_timeout_seconds: 30,
             s3_operation_timeout_seconds: 120,

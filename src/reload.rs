@@ -110,6 +110,11 @@ pub async fn reload_with_config(
         warnings.push("DAYFLY_HTTP_MAX_SEARCH_LIST changed. A restart is necessary.".to_string());
         new_config.http_max_search_list = old.config.http_max_search_list;
     }
+    if new_config.http_max_buffered_bytes != old.config.http_max_buffered_bytes {
+        warnings
+            .push("DAYFLY_HTTP_MAX_BUFFERED_BYTES changed. A restart is necessary.".to_string());
+        new_config.http_max_buffered_bytes = old.config.http_max_buffered_bytes;
+    }
 
     // A token removal on a reachable listener needs the same guard as
     // startup. The new store is not built when this check fails.
