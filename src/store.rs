@@ -4711,9 +4711,10 @@ impl Store {
         }
         let mut summaries = Vec::new();
         let mut last_included: Option<ListCursor> = None;
+        let mut scan_capped_cursor: Option<ListCursor> = None;
         let dates: Vec<NaiveDate> = inclusive_dates(start_date, end_date).collect();
         for date in dates.into_iter().rev() {
-            if summaries.len() >= limit {
+            if summaries.len() >= limit || scan_capped_cursor.is_some() {
                 break;
             }
             if cursor_date.is_some_and(|cursor| date > cursor) {
@@ -4732,6 +4733,7 @@ impl Store {
             let mut incomplete_base: Option<String> = None;
             let mut pages = 0usize;
             let mut listing_done = false;
+            let mut last_scanned_key: Option<String> = None;
             loop {
                 let needed = limit - summaries.len();
                 // Collect base keys and their segment keys. A later base
@@ -4749,6 +4751,10 @@ impl Store {
                         // A prefix cap can cut a segment group in the middle.
                         // Let the head fall back to a segment-prefix listing.
                         incomplete_base = open_base.clone();
+                        scan_capped_cursor = last_scanned_key.clone().map(|key| ListCursor {
+                            date: date_str.clone(),
+                            start_after: key,
+                        });
                         break;
                     }
                     let mut req = self
@@ -4767,6 +4773,7 @@ impl Store {
                     pages += 1;
                     for obj in out.contents() {
                         let Some(key) = obj.key() else { continue };
+                        last_scanned_key = Some(key.to_string());
                         if is_paste_key(key) {
                             let last_modified = obj.last_modified().and_then(|dt| {
                                 DateTime::from_timestamp(dt.secs(), dt.subsec_nanos())
@@ -4892,8 +4899,12 @@ impl Store {
             let b_date = b.id.split_once('/').map(|(date, _)| date).unwrap_or("");
             a_date.cmp(b_date).then_with(|| a.key.cmp(&b.key))
         });
-        let truncated = summaries.len() >= limit;
-        let next = if truncated { last_included } else { None };
+        let truncated = summaries.len() >= limit || scan_capped_cursor.is_some();
+        let next = if summaries.len() >= limit {
+            last_included
+        } else {
+            scan_capped_cursor
+        };
         Ok(ListPage {
             items: summaries,
             truncated,

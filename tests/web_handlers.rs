@@ -2579,3 +2579,58 @@ async fn static_assets_stay_cacheable() {
         );
     }
 }
+
+#[tokio::test]
+async fn list_page_shows_truncation_notice_and_next_page_link() {
+    let fake = FakeS3::start().await;
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let valid = future_metadata(1);
+    for index in 0..1001 {
+        let key = format!("pastes/{today}/page-paste-{index:04}");
+        fake.seed(
+            &key,
+            b"x",
+            "text/plain",
+            &common::metadata_refs(&valid),
+        );
+    }
+    let app = common::app(fake.store().await);
+
+    let request = common::request("GET", "/pastes?sort=size&order=desc", &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+    assert!(
+        page.contains("More pastes exist beyond this page."),
+        "the page must state that it shows one page: {page}"
+    );
+    let next_label = page
+        .find(">Next page</a>")
+        .expect("the next-page link must exist");
+    let link_start = page[..next_label]
+        .rfind("href=\"/pastes?")
+        .expect("the next-page link must have an href");
+    let rest = &page[link_start + 6..];
+    let link_end = rest.find('"').expect("the link must close");
+    let href = rest[..link_end].replace("&amp;", "&");
+    assert!(href.contains("sort=size"), "the link must keep the sort: {href}");
+    assert!(href.contains("order=desc"), "the link must keep the order: {href}");
+    assert!(href.contains("after_date="), "the link must carry the cursor: {href}");
+    assert!(href.contains("after_key="), "the link must carry the cursor: {href}");
+    assert!(page.contains("page-paste-0000"));
+    assert!(
+        !page.contains("page-paste-1000"),
+        "the last paste must be on the next page"
+    );
+
+    let request = common::request("GET", &href, &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let next_page = html_text(&body);
+    assert!(
+        next_page.contains("page-paste-1000"),
+        "the next page must show the remaining paste: {next_page}"
+    );
+    assert!(!next_page.contains("page-paste-0000"));
+    assert!(!next_page.contains("More pastes exist beyond this page."));
+}
