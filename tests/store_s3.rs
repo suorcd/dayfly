@@ -6393,3 +6393,68 @@ async fn concurrent_appends_do_not_overshoot_the_segment_limit() {
         .count();
     assert_eq!(segments, MAX_SEGMENTS_PER_PASTE);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_independent_stores_cannot_both_claim_one_alias() {
+    let fake = FakeS3::start().await;
+    let candidate = "abacus-abdomen-zoology".to_string();
+    let config = fake.config();
+    let first_store = Store::from_config(config.clone())
+        .await
+        .expect("the first store must build")
+        .with_alias_candidates(vec![candidate.clone()]);
+    let second_store = Store::from_config(config)
+        .await
+        .expect("the second store must build")
+        .with_alias_candidates(vec![candidate.clone()]);
+
+    fake.hold(Gate::HeadObject);
+    let first =
+        tokio::spawn(async move { first_store.store_text(b"first", None, None, None).await });
+    let second =
+        tokio::spawn(async move { second_store.store_text(b"second", None, None, None).await });
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        let alias_heads = fake
+            .requests()
+            .iter()
+            .filter(|request| request.method == "HEAD" && request.path.contains("/words/"))
+            .count();
+        if alias_heads >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let alias_heads = fake
+        .requests()
+        .iter()
+        .filter(|request| request.method == "HEAD" && request.path.contains("/words/"))
+        .count();
+    assert!(
+        alias_heads >= 2,
+        "both stores must check the alias before the race"
+    );
+    fake.release();
+
+    let first = first.await.expect("the first task must not panic");
+    let second = second.await.expect("the second task must not panic");
+    let (winner, loser) = match (first, second) {
+        (Ok(winner), Err(loser)) | (Err(loser), Ok(winner)) => (winner, loser),
+        (Ok(a), Ok(b)) => panic!("two independent stores returned one alias: {a:?} {b:?}"),
+        (Err(a), Err(b)) => panic!("both independent stores failed: {a:?} {b:?}"),
+    };
+    assert!(
+        matches!(loser, StoreError::AliasUnavailable { .. }),
+        "the losing store must fail alias allocation, got {loser:?}"
+    );
+    let bases: Vec<String> = fake
+        .keys()
+        .into_iter()
+        .filter(|key| key.starts_with("pastes/"))
+        .collect();
+    assert_eq!(bases, vec![winner.key.clone()]);
+    let alias = fake
+        .object(&format!("words/{candidate}"))
+        .expect("the winner alias must remain");
+    assert_eq!(alias.body, winner.key.as_bytes());
+}

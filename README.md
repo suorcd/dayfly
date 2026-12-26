@@ -36,6 +36,7 @@ A public demo runs at [https://dayfly.suorcd.us](https://dayfly.suorcd.us).
 - [Manual cleanup](#manual-cleanup)
 - [Periodic cleanup](#periodic-cleanup)
 - [Lifecycle configuration](#lifecycle-configuration)
+- [Multiple replicas](#multiple-replicas)
 - [Known limitations (v1)](#known-limitations-v1)
 - [Future work (not in v1)](#future-work-not-in-v1)
 
@@ -2031,6 +2032,46 @@ Run these checks against a real Garage instance:
   **not** applied automatically), and confirm it only ever
   deletes objects past their TTL, plus aborts incomplete
   multipart uploads.
+
+## Multiple replicas
+
+The service supports these modes against one bucket:
+
+- **One writer with failover.** One process owns aliases, cleanup, and
+  the periodic cleanup loop. A standby can take over after the active
+  process stops. Do not run two active writers when unique aliases are
+  required.
+- **Multiple stateless replicas.** Several `serve` replicas can share
+  one bucket for reads and writes. Paste IDs and aliases use the OS
+  random source in each process. A write that loses an alias race
+  returns `alias_unavailable` before it returns a URL, removes its own
+  base object, and writes no segment. The client can retry the request.
+  A narrow interleaving can still leave the alias on one of two
+  concurrent pastes; use one writer when aliases must be unique.
+- **Read-only replicas.** Additional replicas can serve reads and
+  downloads behind a proxy. Set `DAYFLY_LIST_ENABLED=false` or
+  `DAYFLY_LIST_REQUIRES_TOKEN=true` as needed. Reads use no lock.
+
+Limits with several processes:
+
+- The stale multipart sweep runs at startup and each hour in every
+  process. Its active-upload set is per process, so one replica can
+  abort another replica's slow upload after
+  `DAYFLY_MULTIPART_ABORT_AFTER`. Keep that value above the longest
+  upload time, or run one writer.
+- Enable `DAYFLY_CLEANUP_INTERVAL_SECONDS` on one replica only. Run
+  `dayfly cleanup` or the lifecycle CronJob on one job at a time. Two
+  cleanup passes can delete an alias that another pass freed and a
+  writer claimed. One cleanup process per bucket is the supported mode.
+- The rate limiter, in-flight caps, and request deadlines are per
+  process. Put per-client limits at the proxy or accept that each
+  replica has its own counters.
+- MCP sessions are in memory. A client reconnects to another replica
+  and initializes a new session.
+- Do not configure a shared deterministic random seed. No such setting
+  exists; paste IDs and aliases use the OS random source in each
+  process. A shared seed would increase alias collisions and is not
+  supported.
 
 ## Deployment
 
