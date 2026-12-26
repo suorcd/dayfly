@@ -145,8 +145,9 @@ curl http://127.0.0.1:8080/v1/pastes/2026-12-24/AbC123...
 
 - **No database.** The service scans the S3 bucket for listing and
   metadata. It runs with an object store and one binary.
-- **Private bucket.** The binary holds the only S3 credentials. Agents
-  never get S3 credentials or presigned URLs.
+- **Private bucket.** The binary holds the S3 credentials. The HTTP API
+  never exposes S3 credentials or presigned URLs. A local stdio process
+  reads the S3 credentials from its own environment or files.
 - **Agent and human access.** Agents use MCP over stdio or HTTP.
   Humans get a browser UI and a plain curl API.
 - **Exact read-time TTL.** The service checks `expires-at` on each read.
@@ -231,8 +232,12 @@ by guessing:
   existing ID by design, and no burn-after-read.
 - **No presigned S3 URLs in v1.** Agents never talk to S3 directly,
   only through this binary.
-- **Agents hold no S3 credentials.** The binary is the only S3
-  credential holder.
+- **The binary is the only S3 credential holder for remote access.**
+  The HTTP API never returns S3 credentials. The stdio transport runs
+  a local dayfly process that reads the credentials from its own
+  environment or credential files. An agent with the same OS user or
+  container access can read what that process can read. Use a separate
+  OS user, container, or the HTTP transport to enforce the boundary.
 
 ### Garage permissions
 
@@ -290,9 +295,17 @@ lifecycle rule for the day-rounded second guard.
 The bucket is **private, NOT open, NOT anonymous**. No public bucket
 policy and no anonymous access path are created or documented here.
 The binary alone holds the Garage access key and secret, from
-environment variables or credential files. Agents/clients never get S3
-credentials and never talk to S3 directly; they only talk to the
-binary's MCP/HTTP interface.
+environment variables or credential files. Remote agents and clients
+never get S3 credentials and never talk to S3 directly; they only talk
+to the binary's MCP/HTTP interface.
+
+The stdio transport is a local process. It reads the S3 credentials
+from the environment or credential files of the process that starts
+it, and it has no bearer token check. The trust boundary is the OS user
+or container that can spawn it and read those files. An agent with that
+access can read the credentials and the server-local paths that
+`store_file` can read. Use a separate OS user or container, or the HTTP
+transport, when that boundary is not acceptable.
 
 See [Public deployment](docs/public-deployment.md) for the full setting
 profile, proxy requirements, and the limits that remain.
@@ -305,7 +318,10 @@ replacement for the S3 credentials), set
 `Authorization: Bearer <token>` on every HTTP route, including `/mcp`
 and the human pages, unless `DAYFLY_WRITE_REQUIRES_TOKEN` is on (see
 below). The exceptions are `DELETE` and `PATCH`, which
-also accept a valid paste token when `DAYFLY_PASTE_TOKENS` is on. The
+also accept a valid paste token when `DAYFLY_PASTE_TOKENS` is on, and
+the unauthenticated asset and discovery routes: `GET /favicon.ico`,
+`GET /robots.txt`, `GET /.well-known/security.txt`, and
+`GET /.well-known/dayfly.json`. The
 token must not contain ASCII whitespace;
 startup fails if it does. Unset the variable to disable the token. A
 variable that is set to an empty or whitespace-only value stops
@@ -390,9 +406,12 @@ proxy in front of `/pastes`, or use the API with the token.
 `DAYFLY_LIST_ENABLED` wins over this setting.
 
 The HTTP `/mcp` endpoint requires the bearer token when one is
-configured. The stdio transport is the local trust boundary and accepts
-`list_recent` when a token is configured. With no token configured, both
-transports refuse `list_recent`.
+configured. The stdio transport is the local trust boundary and does
+not check the bearer token, so it accepts `list_recent` when a token
+is configured, even with `DAYFLY_LIST_REQUIRES_TOKEN` on. With no
+token configured, `list_recent` works on both transports unless
+`DAYFLY_LIST_REQUIRES_TOKEN` is on, which refuses on both transports
+because no token exists to check.
 
 `DAYFLY_RATE_LIMIT_PER_MINUTE` caps requests per client per minute. It
 is a token bucket keyed on the resolved client address: the burst is the

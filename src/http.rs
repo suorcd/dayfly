@@ -1,15 +1,18 @@
 //! HTTP mode (axum) for plain-curl agents.
 //!
 //! This module serves the REST routes and mounts the streamable HTTP MCP
-//! endpoint at `/mcp`. The binary is the sole S3 reader/writer. Agents talk
-//! only to this HTTP interface (or to MCP over stdio); they never get
-//! Garage credentials and no presigned URL is ever issued.
+//! endpoint at `/mcp`. The binary is the sole S3 reader/writer. Remote
+//! agents talk only to this HTTP interface (or to MCP over stdio); the
+//! HTTP interface never returns Garage credentials and no presigned URL
+//! is ever issued. A stdio process reads its credentials from its local
+//! environment or files.
 //!
 //! Deployment note (see README): the intended deployment is
 //! private-network / localhost. When `DAYFLY_HTTP_BEARER_TOKEN` is
-//! set, every HTTP route requires `Authorization: Bearer <token>`.
-//! With `DAYFLY_WRITE_REQUIRES_TOKEN` on, reads stay anonymous and
-//! only the mutating routes require the token. That token is a simple
+//! set, every HTTP route requires `Authorization: Bearer <token>`,
+//! except the favicon, robots, security.txt, and service document
+//! routes. With `DAYFLY_WRITE_REQUIRES_TOKEN` on, reads stay anonymous
+//! and only the mutating routes require the token. That token is a simple
 //! option for the binary's own endpoint; it is not the Garage
 //! credential and bucket privacy is not a substitute for securing
 //! this endpoint.

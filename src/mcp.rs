@@ -912,8 +912,8 @@ impl Pastebin {
     fn instructions(&self) -> String {
         let mut text = String::from(
             "Internal pastebin/file-share backed by a private Garage bucket. \
-             The binary is the sole S3 reader/writer; agents never get S3 \
-             credentials and no presigned URL is issued. The TTL accepts \
+             The binary is the sole S3 reader/writer; the MCP tools never return \
+             S3 credentials and no presigned URL is issued. The TTL accepts \
              seconds or a duration such as 90m, 1h30m, or 2d. A bare \
              integer is seconds; use 7d for seven days. Use ttl or \
              ttl_days, not both. Expiry is enforced on read. A word \

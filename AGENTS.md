@@ -198,10 +198,12 @@ Test standards:
 - **Secrets.** Do not use or invent real S3 credentials in tests or
   examples. `.env.example` holds example values only; a real `.env` is
   gitignored and must never be committed.
-- **The binary is the sole S3 credential holder.** Agents/clients
-  never get S3 credentials and never talk to S3 directly. No
-  presigned URLs in v1. The bucket stays private, not open, not
-  anonymous. No public bucket policy.
+- **The binary is the sole S3 credential holder for remote access.**
+  Remote agents and clients never get S3 credentials and never talk to
+  S3 directly. No presigned URLs in v1. The bucket stays private, not
+  open, not anonymous. No public bucket policy. The stdio transport is
+  a local process that reads credentials from its own environment or
+  files; the OS user or container boundary is the trust boundary.
 - **No database in v1, no SQLite stub, no invented schema.**
   Listing/info scan the bucket directly (ListObjectsV2 by date
   prefix + HeadObject per key) and filter expired objects. Document
