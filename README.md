@@ -454,6 +454,17 @@ needed. The timeouts apply on reload. The service document reports all
 nine values under `limits`. The metrics listener counts refused
 requests as `dayfly_in_flight_limited_total`.
 
+`DAYFLY_HTTP_MAX_BUFFERED_BYTES` (default 0, off) caps bytes of
+in-flight buffered work. It covers buffered raw text uploads, append
+bodies, URL-encoded `/ui/text` form bodies, and search reads (the
+configured search window plus the prefix window). A request that would
+pass the budget gets 503 with `Retry-After: 1` and code
+`buffered_limit`, before the allocation grows. The default caps allow
+up to 32 buffered uploads or appends at 100 MiB and 32 searches at
+64 MiB plus the prefix window, so the worst case can exceed 5 GiB of
+memory. Set this budget on a small host. The budget is set at startup:
+a reload reports a change and warns that a restart is needed.
+
 Three settings bound the S3 client. `DAYFLY_S3_CONNECT_TIMEOUT_SECONDS`
 (default 5) bounds the connect. `DAYFLY_S3_READ_TIMEOUT_SECONDS`
 (default 30) bounds the gap between two reads of one S3 response.
@@ -685,6 +696,7 @@ permissions and the lower total cap.
 | `DAYFLY_HTTP_MAX_IN_FLIGHT` | no | 256 | Maximum HTTP requests in flight at once. Over the cap → 503 with `Retry-After: 1`. 0 disables the cap. A change needs a restart |
 | `DAYFLY_HTTP_MAX_UPLOADS` | no | 32 | Maximum uploads in flight at once (`POST /upload`, `POST /v1/pastes`, appends, human upload routes). Over the cap → 503. 0 disables the cap. A change needs a restart |
 | `DAYFLY_HTTP_MAX_SEARCH_LIST` | no | 32 | Maximum searches and listings in flight at once. Over the cap → 503. 0 disables the cap. A change needs a restart |
+| `DAYFLY_HTTP_MAX_BUFFERED_BYTES` | no | 0 | Maximum bytes of in-flight buffered work (raw text uploads, append bodies, `/ui/text` form bodies, and search reads). Over the budget → 503 with code `buffered_limit` and `Retry-After: 1`. 0 disables the budget. A change needs a restart |
 | `DAYFLY_S3_CONNECT_TIMEOUT_SECONDS` | no | 5 | Longest time in seconds to connect to the S3 endpoint. Must be positive |
 | `DAYFLY_S3_READ_TIMEOUT_SECONDS` | no | 30 | Longest gap in seconds between two reads of one S3 response. Must be positive |
 | `DAYFLY_S3_OPERATION_TIMEOUT_SECONDS` | no | 120 | Longest time in seconds for one S3 operation including retries. Must be positive |
@@ -810,6 +822,7 @@ These settings need a restart:
 - `DAYFLY_MCP_LOCAL_ROOT`: an MCP handler resolves it at startup.
 - `DAYFLY_CLEANUP_INTERVAL_SECONDS`: the cleanup loop starts at startup.
 - `DAYFLY_CLEANUP_ON_STARTUP`: the cleanup loop starts at startup.
+- `DAYFLY_HTTP_MAX_BUFFERED_BYTES`: the byte budget is built at startup.
 
 A reload that names a different bind or a startup-only setting writes
 one warning and keeps the old value. A malformed file writes one error
