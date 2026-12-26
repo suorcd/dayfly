@@ -285,6 +285,7 @@ fn store_error_result(e: StoreError) -> Result<CallToolResult, rmcp::ErrorData> 
         | StoreError::InvalidPath(_)
         | StoreError::PathOutsideRoot(_)
         | StoreError::LocalFilesDisabled
+        | StoreError::RequestBody
         | StoreError::LengthMismatch { .. } => Err(rmcp::ErrorData::invalid_params(
             e.to_string(),
             Some(serde_json::json!({"code": e.code()})),
@@ -1141,6 +1142,7 @@ mod tests {
             StoreError::InvalidId("bad id".into()),
             StoreError::InvalidDate("2026-13-01".into()),
             StoreError::InvalidRange("end before start".into()),
+            StoreError::RequestBody,
         ] {
             let err = store_error_result(e).expect_err("a bad argument must be a protocol error");
             assert_eq!(err.code, ErrorCode::INVALID_PARAMS);

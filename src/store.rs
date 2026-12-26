@@ -160,6 +160,8 @@ pub enum StoreError {
     InvalidPath(String),
     #[error("io error: {0}")]
     Io(String),
+    #[error("cannot read the request body")]
+    RequestBody,
     #[error("request timed out: {0}")]
     RequestTimeout(String),
     #[error("s3 error: {0}")]
@@ -203,6 +205,7 @@ impl StoreError {
             StoreError::PathOutsideRoot(_) => "path_outside_root",
             StoreError::InvalidPath(_) => "invalid_path",
             StoreError::Io(_) => "io_error",
+            StoreError::RequestBody => "invalid_request",
             StoreError::RequestTimeout(_) => "request_timeout",
             StoreError::S3(_) => "s3_error",
             StoreError::QuotaExceeded => "quota_exceeded",

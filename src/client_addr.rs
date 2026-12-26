@@ -34,9 +34,17 @@ pub struct Cidr {
 impl Cidr {
     /// Whether `address` falls inside this block.
     pub fn contains(&self, address: IpAddr) -> bool {
+        let address = normalize_ip(address);
         match (self.network, address) {
             (IpAddr::V4(network), IpAddr::V4(address)) => {
                 let mask = ipv4_mask(self.prefix);
+                u32::from(network) & mask == u32::from(address) & mask
+            }
+            (IpAddr::V6(network), IpAddr::V4(address)) if self.prefix >= 96 => {
+                let Some(network) = network.to_ipv4_mapped() else {
+                    return false;
+                };
+                let mask = ipv4_mask(self.prefix - 96);
                 u32::from(network) & mask == u32::from(address) & mask
             }
             (IpAddr::V6(network), IpAddr::V6(address)) => {
@@ -45,6 +53,21 @@ impl Cidr {
             }
             _ => false,
         }
+    }
+}
+
+/// Canonicalize an IPv4-mapped IPv6 address to IPv4.
+///
+/// A dual-stack listener reports an IPv4 peer as `::ffff:a.b.c.d`. Policy
+/// checks that compare it with IPv4 CIDRs or loopback must treat it as
+/// the IPv4 address the kernel is carrying.
+pub(crate) fn normalize_ip(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(address) => address
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(address)),
+        address => address,
     }
 }
 
@@ -158,6 +181,7 @@ pub fn resolve(
     headers: &HeaderMap,
     trusted: &[Cidr],
 ) -> Result<IpAddr, ForwardedError> {
+    let peer = normalize_ip(peer);
     if !is_trusted(peer, trusted) {
         return Ok(peer);
     }
@@ -188,7 +212,7 @@ fn forwarded_chain(headers: &HeaderMap) -> Result<Vec<IpAddr>, ForwardedError> {
                 return Err(ForwardedError::Malformed);
             }
             let address: IpAddr = part.parse().map_err(|_| ForwardedError::Malformed)?;
-            chain.push(address);
+            chain.push(normalize_ip(address));
             if chain.len() > MAX_FORWARDED_HOPS {
                 return Err(ForwardedError::TooManyHops);
             }
@@ -220,6 +244,25 @@ mod tests {
             .iter()
             .map(|value| value.parse().expect("test CIDR must parse"))
             .collect()
+    }
+
+    #[test]
+    fn cidr_and_resolver_match_ipv4_mapped_ipv6() {
+        let range: Cidr = "10.0.0.0/8".parse().unwrap();
+        let mapped: IpAddr = "::ffff:10.0.0.5".parse().unwrap();
+        assert!(range.contains(mapped), "an IPv4-mapped peer must match the IPv4 block");
+
+        let headers = headers("203.0.113.9");
+        let resolved = resolve(
+            "::ffff:10.0.0.5".parse().unwrap(),
+            &headers,
+            &trusted(&["10.0.0.0/8"]),
+        )
+        .expect("a mapped trusted peer must resolve the forwarded client");
+        assert_eq!(resolved, "203.0.113.9".parse::<IpAddr>().unwrap());
+
+        let mapped_loopback = normalize_ip("::ffff:127.0.0.1".parse().unwrap());
+        assert!(mapped_loopback.is_loopback());
     }
 
     #[test]
