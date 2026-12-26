@@ -214,6 +214,33 @@ fn clean_keeps_an_inherited_cargo_target_outside_the_root() {
 }
 
 #[test]
+fn clean_keeps_an_env_target_reached_through_parent_traversal() {
+    let root = TempRoot::new("traversal-root");
+    let victim = TempRoot::new("traversal-victim");
+    root.write("flake.nix", "{}");
+    victim.mkdir("debug");
+    victim.write("debug/artifact", "data");
+    let traversal = root
+        .path()
+        .join("..")
+        .join(victim.path().file_name().expect("victim has a name"));
+
+    let output = Command::new("bash")
+        .arg(script())
+        .arg("--root")
+        .arg(root.path())
+        .env("CARGO_TARGET_DIR", &traversal)
+        .output()
+        .expect("run scripts/clean.sh");
+    assert_success(&output);
+
+    assert!(
+        exists(victim.path()),
+        "a parent-traversal CARGO_TARGET_DIR outside --root must not be removed"
+    );
+}
+
+#[test]
 fn clean_refuses_a_directory_without_a_flake() {
     let root = TempRoot::new("no-flake");
     root.mkdir("target");
@@ -229,11 +256,6 @@ fn clean_refuses_a_directory_without_a_flake() {
 
 #[test]
 fn clean_removes_shared_git_target_and_env_target() {
-    // The Nix build sandbox has no git binary; the shared-target branch is
-    // covered where git exists (the normal Cargo test environment).
-    if Command::new("git").arg("--version").output().is_err() {
-        return;
-    }
     let root = TempRoot::new("shared-target");
     root.write("flake.nix", "{}");
     let init = Command::new("git")

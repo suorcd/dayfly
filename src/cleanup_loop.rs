@@ -35,7 +35,7 @@ pub const CLEANUP_STARTUP_DELAY: Duration = Duration::from_secs(5);
 pub fn log_cleanup_report(report: &CleanupReport, log_raw: bool) {
     for item in &report.multipart.failed {
         tracing::warn!(
-            upload_id = %item.upload_id,
+            upload_id = %log_paste_id(&item.upload_id, log_raw),
             key = %log_paste_id(&item.key, log_raw),
             error = %item.message,
             "cleanup multipart abort failed"

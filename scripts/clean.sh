@@ -161,9 +161,10 @@ if command -v git >/dev/null 2>&1; then
 fi
 if [ -n "${CARGO_TARGET_DIR:-}" ] && [ "$CARGO_TARGET_DIR" != "/" ] \
   && [ "$CARGO_TARGET_DIR" != "$shared_target" ]; then
-  case "$CARGO_TARGET_DIR" in
+  candidate="$(realpath -m -- "$CARGO_TARGET_DIR" 2>/dev/null || true)"
+  case "$candidate" in
     "$ROOT"/*)
-      remove_path "$CARGO_TARGET_DIR"
+      remove_path "$candidate"
       ;;
   esac
 fi

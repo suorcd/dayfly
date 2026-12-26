@@ -1982,7 +1982,7 @@ async fn abort_multipart_with_retry(
     let error = last_error.unwrap_or_else(|| StoreError::S3("multipart abort failed".into()));
     tracing::error!(
         key = %log_paste_id(key, log_raw),
-        upload_id = %upload_id,
+        upload_id = %log_paste_id(upload_id, log_raw),
         error = %log_store_error(&error, log_raw),
         "cannot abort multipart upload after {ABORT_ATTEMPTS} attempts"
     );
@@ -2443,7 +2443,7 @@ impl Store {
                     Err(error) => {
                         tracing::warn!(
                             key = %log_paste_id(key, self.config.log_raw_paste_ids),
-                            upload_id = %upload_id,
+                            upload_id = %log_paste_id(upload_id, self.config.log_raw_paste_ids),
                             "cannot abort a stale multipart upload: {}",
                             log_store_error(&error, self.config.log_raw_paste_ids)
                         );
