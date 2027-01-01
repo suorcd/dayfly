@@ -3126,7 +3126,7 @@ async fn diff_handler(
         ));
     }
     body.push_str("</pre>");
-    page(&footer, "Diff", None, true, &body).into_response()
+    page(&footer, "Diff", None, true, PageKind::Other, &body).into_response()
 }
 
 async fn favicon_handler(State(state): State<AppState>) -> Response {
