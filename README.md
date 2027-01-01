@@ -128,7 +128,8 @@ transport, use `/mcp`; see [MCP over HTTP](#mcp-over-http).
 
 HTTP mode serves a server-rendered web UI with no client JavaScript
 framework or build step. It has a create form at `/`, the current
-pastes table at `/pastes`, and a paste view at `/view/<id>`.
+pastes table at `/pastes`, a paste view at `/view/<id>`, and a text
+diff at `/diff?a=<id>&b=<id>`.
 
 ![dayfly web UI with the create form](docs/dayfly-ui.png)
 
@@ -1750,6 +1751,10 @@ instance.
   the display options for one request; see "View display parameters"
   below. The Copy and Copy link buttons appear only when JavaScript
   runs.
+- `GET /diff?a=<id>&b=<id>` — compare two text pastes line by line.
+  Unchanged, added, and removed lines appear with markers and a summary
+  count. Each paste is read up to 1 MiB. The line cap is 2,000 per paste.
+  Both IDs or word aliases work.
 - `GET /raw/<id>` — the unformatted bytes. Markup types (`text/html`,
   `application/xhtml+xml`, `image/svg+xml`, and XML) and unknown
   binary types are served as `text/plain` and open inline. Other types
