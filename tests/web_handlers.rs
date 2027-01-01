@@ -1460,7 +1460,7 @@ async fn view_page_renders_text_escaped_and_images_inline() {
     assert!(
         page.contains(
             "<input type=\"checkbox\" id=\"metadata-toggle\" class=\"metadata-toggle\">\
-             <label for=\"metadata-toggle\" class=\"metadata-label\">Metadata &amp; delete</label>\
+             <label for=\"metadata-toggle\" class=\"metadata-label\">Metadata &amp; actions</label>\
              <div class=\"metadata-panel\">"
         ),
         "the metadata toggle must be a checkbox and label with a panel: {page}"
@@ -1704,6 +1704,109 @@ async fn list_page_shows_the_internal_path_when_configured() {
         page.contains("<th>Link / ID</th>"),
         "the configured header must say Link / ID: {page}"
     );
+}
+
+#[tokio::test]
+async fn view_page_offers_append_and_expiry_forms() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let stored = store
+        .store_text(b"body", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+
+    let request = common::request("GET", &format!("/view/{}", stored.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+    assert!(
+        page.contains("action=\"/ui/append\"") && page.contains("name=\"text\""),
+        "the view must offer an append form: {page}"
+    );
+    assert!(
+        page.contains("action=\"/ui/ttl\"") && page.contains("name=\"ttl\""),
+        "the view must offer an expiry form: {page}"
+    );
+    assert!(page.contains("Change expiry"));
+    assert!(page.contains("Append text"));
+    assert!(
+        page.contains("Metadata &amp; actions"),
+        "the metadata toggle must include the new actions: {page}"
+    );
+}
+
+#[tokio::test]
+async fn ui_append_appends_text_and_redirects() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let stored = store
+        .store_text(b"base", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store.clone());
+    let form = format!("id={}&text=more", stored.id).into_bytes();
+
+    let request = common::request("POST", "/ui/append", &form_headers(form.len()), form);
+    let (status, headers, body) = common::send(&app, request).await;
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "append must redirect: {}",
+        html_text(&body)
+    );
+    assert!(headers[header::LOCATION]
+        .to_str()
+        .expect("redirect must be UTF-8")
+        .starts_with("/view/"));
+    let slice = store
+        .fetch_text(&stored.id, 0, None)
+        .await
+        .expect("the paste must read");
+    assert_eq!(slice.text, "basemore");
+}
+
+#[tokio::test]
+async fn ui_ttl_changes_expiry_and_redirects() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let stored = store
+        .store_text(b"body", None, None, None)
+        .await
+        .expect("text must store");
+    let before = store
+        .head_metadata(&stored.id)
+        .await
+        .expect("metadata must read");
+    let app = common::app(store.clone());
+    let form = format!("id={}&ttl=30d", stored.id).into_bytes();
+
+    let request = common::request("POST", "/ui/ttl", &form_headers(form.len()), form);
+    let (status, headers, body) = common::send(&app, request).await;
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "expiry change must redirect: {}",
+        html_text(&body)
+    );
+    assert!(headers[header::LOCATION]
+        .to_str()
+        .expect("redirect must be UTF-8")
+        .starts_with("/view/"));
+    let after = store
+        .head_metadata(&stored.id)
+        .await
+        .expect("metadata must read");
+    assert!(
+        after.expires_at > before.expires_at,
+        "30d must extend the default 7d expiry"
+    );
+
+    let form = format!("id={}&ttl=soon", stored.id).into_bytes();
+    let request = common::request("POST", "/ui/ttl", &form_headers(form.len()), form);
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html_text(&body).contains("invalid TTL"));
 }
 
 #[tokio::test]
@@ -2715,7 +2818,7 @@ async fn ui_form_auth_and_origin_checks_run_before_reading_the_body() {
             .await
             .expect("the token store must build"),
     );
-    for path in ["/ui/text", "/ui/delete"] {
+    for path in ["/ui/text", "/ui/delete", "/ui/append", "/ui/ttl"] {
         let polled = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&polled);
         let body = Body::from_stream(futures::stream::poll_fn(move |_| {
@@ -2799,4 +2902,50 @@ async fn ui_delete_paste_token_works_with_bearer_auth_configured() {
         html_text(&response)
     );
     assert!(fake.object(&format!("pastes/{id}")).is_none());
+}
+
+#[tokio::test]
+async fn ui_append_and_ttl_paste_tokens_work_with_bearer_auth_configured() {
+    let fake = FakeS3::start().await;
+    let mut config = fake.config();
+    config.http_bearer_token = Some("secret".to_string());
+    config.paste_tokens = true;
+    let store = Store::from_config(config)
+        .await
+        .expect("the token store must build");
+    let stored = store
+        .store_text(b"body", None, None, None)
+        .await
+        .expect("the paste must store");
+    let token = stored
+        .paste_token
+        .clone()
+        .expect("a paste token must exist");
+    let id = stored.id.clone();
+    let app = common::app(store.clone());
+
+    let body = format!("id={id}&paste_token={token}&text=more").into_bytes();
+    let request = common::request("POST", "/ui/append", &form_headers(body.len()), body);
+    let (status, _, response) = common::send(&app, request).await;
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "a valid paste token must append through the UI with bearer auth configured: {}",
+        html_text(&response)
+    );
+
+    let body = format!("id={id}&paste_token={token}&ttl=30d").into_bytes();
+    let request = common::request("POST", "/ui/ttl", &form_headers(body.len()), body);
+    let (status, _, response) = common::send(&app, request).await;
+    assert_eq!(
+        status,
+        StatusCode::SEE_OTHER,
+        "a valid paste token must change expiry through the UI with bearer auth configured: {}",
+        html_text(&response)
+    );
+    let slice = store
+        .fetch_text(&id, 0, None)
+        .await
+        .expect("the paste must read");
+    assert_eq!(slice.text, "bodymore");
 }
