@@ -197,6 +197,26 @@ async fn index_page_renders_the_combined_form_and_the_default_ttl() {
 }
 
 #[tokio::test]
+async fn new_paste_page_autofocuses_the_text_area() {
+    let fake = FakeS3::start().await;
+    let app = common::app(fake.store().await);
+    let request = common::request("GET", "/", &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    let start = page
+        .find("<textarea")
+        .expect("the page must render a text area");
+    let end = start + page[start..].find('>').expect("the text area must close");
+    let tag = &page[start..end];
+    assert!(
+        tag.split_ascii_whitespace().any(|part| part == "autofocus"),
+        "the text area must take focus on load: {tag}"
+    );
+}
+
+#[tokio::test]
 async fn index_page_paste_selects_a_clipboard_file_for_upload() {
     let fake = FakeS3::start().await;
     let app = common::app(fake.store().await);
