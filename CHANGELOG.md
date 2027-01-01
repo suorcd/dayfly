@@ -9,6 +9,14 @@ This file starts at 0.6.0. Earlier releases are on the
 
 ## [Unreleased]
 
+## [0.8.1] - 2027-01-01
+
+### Fixed
+
+- Fix the missing `dd` shortcut to delete the selected paste on the
+  current pastes page
+  ([#382](https://github.com/suorcd/dayfly/pull/382)).
+
 ## [0.8.0] - 2027-01-01
 
 ### Added
@@ -254,6 +262,7 @@ This file starts at 0.6.0. Earlier releases are on the
 - The container image tags for this release are `v0.6.0`, `sha-<short>`,
   and `latest`.
 
+[0.8.1]: https://github.com/suorcd/dayfly/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/suorcd/dayfly/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/suorcd/dayfly/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/suorcd/dayfly/compare/v0.5.0...v0.6.0
