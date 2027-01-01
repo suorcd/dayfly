@@ -25,6 +25,12 @@ This file starts at 0.6.0. Earlier releases are on the
   and `POST /ui/ttl`
   ([#378](https://github.com/suorcd/dayfly/pull/378)).
 
+### Changed
+
+- Update Rust dependencies, GitHub Actions pins, and the Nix flake
+  lock ([#366](https://github.com/suorcd/dayfly/pull/366),
+  [#367](https://github.com/suorcd/dayfly/pull/367)).
+
 ### Fixed
 
 - Put focus in the text area when the new paste page loads
