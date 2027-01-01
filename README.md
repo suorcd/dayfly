@@ -1686,9 +1686,9 @@ flip HTML/SVG to inline.
 ## Human frontend
 
 Server-rendered HTML with a small vanilla-JS drag-and-drop and
-clipboard-paste enhancement, plus copy buttons for the body and the
-view link; no JavaScript framework, no build step. Plain forms and
-links otherwise.
+clipboard-paste enhancement, keyboard shortcuts with a help pane, plus
+copy buttons for the body and the view link; no JavaScript framework,
+no build step. Plain forms and links otherwise.
 Internal use by default — same private-network / binary-auth model as
 the API, no accounts or comments.
 
@@ -1764,15 +1764,17 @@ instance.
 
 ### View display parameters
 
-`GET /view/<id>` accepts two typed display parameters.
+`GET /view/<id>` accepts three typed display parameters.
 
 | Parameter | Type | Accepted values | Default |
 | --- | --- | --- | --- |
 | `line_numbers` | boolean | `on`, `off`, `1`, `0`, `true`, `false`, `yes`, `no` | `DAYFLY_VIEW_LINE_NUMBERS` |
 | `syntax` | enum | `auto`, `none`, or a language name | `none` |
+| `wrap` | boolean | `on`, `off`, `1`, `0`, `true`, `false`, `yes`, `no` | Wrap plain text; do not wrap numbered or highlighted text |
 
 - A missing parameter uses its default.
 - A valid parameter overrides the default for one response. It does not change the stored paste.
+- `wrap=on` wraps long lines. `wrap=off` prevents wrapping and keeps horizontal scroll.
 - `syntax=auto` uses the filename extension.
 - An invalid value returns 400 with the parameter and the accepted values.
 - An unknown parameter is ignored.
@@ -1788,6 +1790,7 @@ Examples:
 /view/<id>?line_numbers=on
 /view/<id>?line_numbers=off&syntax=none
 /view/<id>?syntax=rust
+/view/<id>?syntax=rust&wrap=off
 /view/<id>?syntax=auto
 ```
 
@@ -1819,6 +1822,36 @@ CSS stack but the fonts are **not bundled** here, since licensing
 for this use was not established; on machines without those fonts
 the stack falls back to system monospace. No suorcd.us content is
 copied.
+
+### Keyboard shortcuts
+
+With JavaScript, every page supports keyboard shortcuts. Press `?` or
+use the `?` button in the header to open the help pane. The help pane
+lists the global keys and the keys for the current page.
+
+- Global: `g n` opens the new paste page, `g p` opens the current
+  pastes page, and `g a` opens the API description. `Esc` closes the
+  help pane or clears a pending key.
+- Page motions: on pages without rows, `j` and `k` scroll down and up.
+  `g g` and `G` go to the top and bottom.
+- Current pastes: `j` and `k` select the next or previous row. `g g`
+  and `G` select the first or last row. `Enter` opens the selected
+  paste. `/` focuses the search field.
+- View: `c` copies the paste content, `y` copies the paste link, `m`
+  opens or closes the metadata panel, and `r` opens the raw paste. On
+  a text view, `/` finds text in the paste and `n`/`N` go to the next
+  or previous match.
+- New paste: `Ctrl+Enter` or `Cmd+Enter` creates the paste.
+
+The script ignores keys that start in a text field. The keys do not
+include destructive actions.
+
+Press `:` to open command mode. `:help` opens the help pane. `:new`,
+`:pastes`, `:api`, and `:raw` open those pages. On a text view,
+`:set number` and `:set nonumber` show or hide line numbers. `:set
+wrap` and `:set nowrap` wrap or do not wrap long lines. `:set syntax
+<language>` sets the syntax highlighter. Press `Esc` to close the
+command bar.
 
 ### Write-route origin check
 
