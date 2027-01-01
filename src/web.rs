@@ -1528,7 +1528,7 @@ async fn index_handler(
     let max_file_human = human_size(max_file_bytes);
     let mut body = format!(
         r#"<form method="post" action="/ui/create" enctype="multipart/form-data" data-max-file-bytes="{max_file_bytes}">
-<p><label>Text<br><textarea name="text" id="text"></textarea></label></p>
+<p><label>Text<br><textarea name="text" id="text" autofocus></textarea></label></p>
 <div class="optional-bar">
 <p><label>Keep for <select name="ttl_days">{}</select></label> <span class="hint" title="The selector uses whole days. API clients can send a sub-day TTL with X-TTL. Expiry is checked on read; the bucket sweeper is day-rounded. The bucket itself is private; only this binary talks to Garage.">i</span></p>
 <input type="checkbox" id="optional-toggle" class="optional-toggle">
