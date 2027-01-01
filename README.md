@@ -1739,9 +1739,12 @@ instance.
   the returned rows with `q` and `tag`.
 - `GET /view/<id>` — one paste: the title as the page heading when it
   exists, otherwise the alias, then Download, Raw, and Copy link
-  actions, with a right-aligned Metadata & delete toggle on the same
+  actions, with a right-aligned Metadata & actions toggle on the same
   row. The toggle opens a full-width box with the title, tags,
-  metadata, and the delete form. Then the content: text in `<pre>`
+  metadata, a form to change the TTL, a form to append text, and the
+  delete form. Both write forms use the existing API rules: the append
+  form uses the text cap, timeout, and buffered-byte budget; both
+  enforce the origin check and paste tokens. Then the content: text in `<pre>`
   (capped at 1 MiB for the page; the raw route and the API return the
   full paste) with a Copy button inside the box, including the escaped
   source of HTML and SVG, safe images inline, other types via the raw
@@ -1861,8 +1864,9 @@ command bar.
 ### Write-route origin check
 
 The browser write routes (`POST /ui/create`, the legacy
-`POST /ui/text` and `POST /ui/upload`, and `POST /ui/delete`) require
-an `Origin` header that matches the `Host` header. If `Origin` is
+`POST /ui/text` and `POST /ui/upload`, `POST /ui/append`,
+`POST /ui/ttl`, and `POST /ui/delete`) require an `Origin` header that
+matches the `Host` header. If `Origin` is
 absent, the server uses `Referer`.
 
 The server returns 403 when both headers are absent. It also returns

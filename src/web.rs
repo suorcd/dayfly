@@ -108,6 +108,7 @@ th:nth-child(4){text-align:center}
 .metadata-toggle:focus-visible ~ .metadata-label{outline:1px dashed #0abdc6;outline-offset:.2rem}
 .metadata-panel{grid-column:1/-1;display:none;margin-top:.5rem;padding:1rem;border:1px dashed #0abdc6;border-radius:8px;background:rgba(19,62,124,.35)}
 .metadata-panel form{background:none;border:0;padding:0;margin:0;border-radius:0;backdrop-filter:none}
+.metadata-panel form + form{margin-top:.75rem}
 .not-found{text-align:center;margin:2rem 0}
 .not-found-code{font-size:5rem;line-height:1.1;margin-bottom:.5rem;color:#0abdc6;text-shadow:0 0 15px rgba(10,189,198,.55)}
 .not-found h2{border-bottom:none;margin-top:0}
@@ -2595,7 +2596,7 @@ async fn list_handler(
     };
     let token_note = if store.config.paste_tokens {
         "<p class=\"muted\">Paste tokens are on. The row Delete buttons need a bearer token. \
-         Open a paste and enter its token to delete it.</p>"
+         Open a paste and enter its token to delete it, append text, or change expiry.</p>"
     } else {
         ""
     };
@@ -2681,6 +2682,80 @@ async fn delete_submit_handler(
     match store.delete(&form.id).await {
         Ok(()) => Redirect::to("/pastes").into_response(),
         Err(e) => error_page(&footer, e),
+    }
+}
+
+fn metadata_view_target(id: &str, words: Option<&str>, show_words: bool) -> String {
+    let name = if show_words { words.unwrap_or(id) } else { id };
+    format!("/view/{name}")
+}
+
+#[derive(Debug, Deserialize)]
+struct AppendForm {
+    id: String,
+    paste_token: Option<String>,
+    text: String,
+}
+
+async fn append_submit_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<AppendForm>,
+) -> Response {
+    let store = state.store();
+    if let Err(resp) =
+        check_paste_control(&store, &headers, &form.id, form.paste_token.as_deref()).await
+    {
+        return resp;
+    }
+    if !same_origin_allowed(&headers) {
+        return forbidden_page();
+    }
+    let footer = Footer::from_config(&store.config);
+    match store.append_text(&form.id, form.text.as_bytes()).await {
+        Ok(appended) => {
+            let meta = appended.meta;
+            let target =
+                metadata_view_target(&meta.id, meta.words.as_deref(), store.config.show_words);
+            Redirect::to(&target).into_response()
+        }
+        Err(error) => error_page(&footer, error),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TtlForm {
+    id: String,
+    paste_token: Option<String>,
+    ttl: String,
+}
+
+async fn ttl_submit_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<TtlForm>,
+) -> Response {
+    let store = state.store();
+    if let Err(resp) =
+        check_paste_control(&store, &headers, &form.id, form.paste_token.as_deref()).await
+    {
+        return resp;
+    }
+    if !same_origin_allowed(&headers) {
+        return forbidden_page();
+    }
+    let footer = Footer::from_config(&store.config);
+    let ttl = match Ttl::parse(&form.ttl) {
+        Ok(ttl) => ttl,
+        Err(error) => return bad_request_page(&footer, &error.to_string()),
+    };
+    match store.set_ttl(&form.id, ttl).await {
+        Ok(meta) => {
+            let target =
+                metadata_view_target(&meta.id, meta.words.as_deref(), store.config.show_words);
+            Redirect::to(&target).into_response()
+        }
+        Err(error) => error_page(&footer, error),
     }
 }
 
@@ -2985,9 +3060,16 @@ async fn view_inner(
          <button type=\"button\" class=\"copy-link\" data-copy=\"{copy_href}\" hidden>Copy link</button>\
          </div>\
          <input type=\"checkbox\" id=\"metadata-toggle\" class=\"metadata-toggle\">\
-         <label for=\"metadata-toggle\" class=\"metadata-label\">Metadata &amp; delete</label>\
+         <label for=\"metadata-toggle\" class=\"metadata-label\">Metadata &amp; actions</label>\
          <div class=\"metadata-panel\">\
          <p>Title: {}</p><p>Tags: {}</p><p>Filename: {}</p><p>Content-Type: {}</p><p>Size: {}</p><p>Created: {}</p><p>Expires: {} ({})</p>\
+         <form method=\"post\" action=\"/ui/ttl\"><input type=\"hidden\" name=\"id\" value=\"{id_esc}\">{token_field}\
+         <p><label>New TTL <input type=\"text\" name=\"ttl\" value=\"7d\" required></label> \
+         <span class=\"hint\" title=\"Use a duration such as 90m, 12h, or 7d. The new expiry starts now.\">i</span></p>\
+         <button type=\"submit\">Change expiry</button></form>\
+         <form method=\"post\" action=\"/ui/append\"><input type=\"hidden\" name=\"id\" value=\"{id_esc}\">{token_field}\
+         <p><label>Append text<br><textarea name=\"text\" id=\"append-text\"></textarea></label></p>\
+         <button type=\"submit\">Append text</button></form>\
          <form method=\"post\" action=\"/ui/delete\"><input type=\"hidden\" name=\"id\" value=\"{id_esc}\">{token_field}<button type=\"submit\">Delete this paste</button></form>\
          </div>\
          </div>",
@@ -3207,16 +3289,24 @@ pub fn ui_router(state: AppState) -> Router<AppState> {
             state.clone(),
             text_body_limit,
         ));
-    let delete_routes = Router::new()
+    let control_routes = Router::new()
         .route("/ui/delete", post(delete_submit_handler))
+        .route("/ui/ttl", post(ttl_submit_handler))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             ui_form_guard,
         ));
+    let append_routes = Router::new()
+        .route("/ui/append", post(append_submit_handler))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            append_body_limit,
+        ));
     Router::new()
         .merge(form_routes)
         .merge(text_routes)
-        .merge(delete_routes)
+        .merge(control_routes)
+        .merge(append_routes)
         .route("/", get(index_handler))
         .route("/favicon.ico", get(favicon_handler))
         .route("/pastes", get(list_handler))
@@ -3247,15 +3337,30 @@ async fn ui_form_guard(State(state): State<AppState>, request: Request, next: Ne
 /// The body is checked for auth and origin first, then read with the
 /// configured body-read timeout. The limit follows the current
 /// configuration, so a reload affects the next request.
-async fn text_body_limit(
+async fn text_body_limit(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    read_text_form(state, request, next, false).await
+}
+
+async fn append_body_limit(
     State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    read_text_form(state, request, next, true).await
+}
+
+async fn read_text_form(
+    state: AppState,
     mut request: Request,
     next: Next,
+    paste_token_auth: bool,
 ) -> Response {
     let store = state.store();
     let headers = request.headers().clone();
-    if let Err(resp) = check_auth(&store, &headers) {
-        return resp;
+    if !(paste_token_auth && store.config.paste_tokens) {
+        if let Err(resp) = check_auth(&store, &headers) {
+            return resp;
+        }
     }
     if !same_origin_allowed(&headers) {
         return forbidden_page();
