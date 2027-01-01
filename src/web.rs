@@ -189,6 +189,10 @@ button{font-size:1rem;padding:.35rem .8rem;cursor:pointer;background:rgba(19,62,
 button:hover{box-shadow:0 0 10px rgba(10,189,198,.4)}
 pre,code{font-family:"Source Code Pro",Hack,ui-monospace,Menlo,Consolas,monospace;background:#133e7c;border:1px dashed #0abdc6;border-radius:4px}
 pre{white-space:pre-wrap;word-wrap:break-word;padding:1rem;overflow-x:auto}
+.diff-line{display:block;padding:0 .4rem;white-space:pre-wrap;word-wrap:break-word}
+.diff-add{background:rgba(46,204,113,.16);color:#7ee787}
+.diff-delete{background:rgba(255,107,107,.16);color:#ff8a8a}
+.diff-same{color:#e3e8fc}
 pre.curl-hint{white-space:pre;word-wrap:normal;background:#091833}
 img{max-width:100%;height:auto;border:1px dashed #0abdc6;border-radius:8px}
 footer{text-align:center;font-size:.85rem;margin-top:2rem;padding-top:1rem;border-top:1px dashed #0abdc6;color:#e3e8fc;opacity:.8}
@@ -2680,6 +2684,103 @@ async fn delete_submit_handler(
     }
 }
 
+/// Maximum lines per paste that the diff view compares.
+const MAX_DIFF_LINES: usize = 2_000;
+
+/// Maximum bytes that the diff view reads from each paste.
+const MAX_DIFF_BYTES: u64 = 1_000_000;
+
+/// One kind of line in a text diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffKind {
+    Same,
+    Add,
+    Delete,
+}
+
+/// One line in a text diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiffLine {
+    kind: DiffKind,
+    text: String,
+}
+
+fn split_diff_lines(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if text.ends_with('\n') {
+        lines.pop();
+    }
+    lines
+}
+
+/// Compare two texts line by line with a longest common subsequence table.
+fn diff_text_lines(old: &str, new: &str) -> Result<Vec<DiffLine>, String> {
+    let a = split_diff_lines(old);
+    let b = split_diff_lines(new);
+    if a.len() > MAX_DIFF_LINES || b.len() > MAX_DIFF_LINES {
+        return Err(format!(
+            "diff supports up to {MAX_DIFF_LINES} lines per paste"
+        ));
+    }
+    let n = a.len();
+    let m = b.len();
+    let width = m + 1;
+    let mut lcs = vec![0u32; (n + 1) * width];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let index = i * width + j;
+            lcs[index] = if a[i] == b[j] {
+                lcs[(i + 1) * width + (j + 1)] + 1
+            } else {
+                lcs[(i + 1) * width + j].max(lcs[i * width + (j + 1)])
+            };
+        }
+    }
+    let mut out = Vec::with_capacity(n + m);
+    let mut i = 0;
+    let mut j = 0;
+    while i < n && j < m {
+        if a[i] == b[j] {
+            out.push(DiffLine {
+                kind: DiffKind::Same,
+                text: a[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+        } else if lcs[(i + 1) * width + j] >= lcs[i * width + (j + 1)] {
+            out.push(DiffLine {
+                kind: DiffKind::Delete,
+                text: a[i].to_string(),
+            });
+            i += 1;
+        } else {
+            out.push(DiffLine {
+                kind: DiffKind::Add,
+                text: b[j].to_string(),
+            });
+            j += 1;
+        }
+    }
+    while i < n {
+        out.push(DiffLine {
+            kind: DiffKind::Delete,
+            text: a[i].to_string(),
+        });
+        i += 1;
+    }
+    while j < m {
+        out.push(DiffLine {
+            kind: DiffKind::Add,
+            text: b[j].to_string(),
+        });
+        j += 1;
+    }
+    Ok(out)
+}
+
 /// Whether the view page can show this type as escaped text.
 ///
 /// Markup source (HTML, SVG, XML) is text. The view escapes it, so the
@@ -2935,6 +3036,99 @@ async fn view_inner(
     page(&footer, heading, None, true, PageKind::View, &body).into_response()
 }
 
+async fn diff_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let store = state.store();
+    if let Err(resp) = check_read_auth(&store, &headers) {
+        return resp;
+    }
+    let footer = Footer::from_config(&store.config);
+    let Some(a) = query
+        .get("a")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    else {
+        return bad_request_page(&footer, "provide a and b paste IDs");
+    };
+    let Some(b) = query
+        .get("b")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    else {
+        return bad_request_page(&footer, "provide a and b paste IDs");
+    };
+    let first = match store.head_metadata(a).await {
+        Ok(meta) => meta,
+        Err(error) => return error_page(&footer, error),
+    };
+    let second = match store.head_metadata(b).await {
+        Ok(meta) => meta,
+        Err(error) => return error_page(&footer, error),
+    };
+    if first.expired {
+        return error_page(&footer, StoreError::Expired(first.id));
+    }
+    if second.expired {
+        return error_page(&footer, StoreError::Expired(second.id));
+    }
+    let first_main = first.content_type.split(';').next().unwrap_or("").trim();
+    let second_main = second.content_type.split(';').next().unwrap_or("").trim();
+    if !text_preview_type(first_main) || !text_preview_type(second_main) {
+        return bad_request_page(&footer, "diff supports only text pastes");
+    }
+    let first_slice = match store.fetch_text(&first.id, 0, Some(MAX_DIFF_BYTES)).await {
+        Ok(slice) => slice,
+        Err(error) => return error_page(&footer, error),
+    };
+    let second_slice = match store.fetch_text(&second.id, 0, Some(MAX_DIFF_BYTES)).await {
+        Ok(slice) => slice,
+        Err(error) => return error_page(&footer, error),
+    };
+    let diff = match diff_text_lines(&first_slice.text, &second_slice.text) {
+        Ok(diff) => diff,
+        Err(message) => return bad_request_page(&footer, &message),
+    };
+    let added = diff
+        .iter()
+        .filter(|line| line.kind == DiffKind::Add)
+        .count();
+    let removed = diff
+        .iter()
+        .filter(|line| line.kind == DiffKind::Delete)
+        .count();
+    let first_name = first.words.as_deref().unwrap_or(&first.id);
+    let second_name = second.words.as_deref().unwrap_or(&second.id);
+    let mut body = format!(
+        "<p><a href=\"/view/{}\">{}</a> vs <a href=\"/view/{}\">{}</a></p>\
+         <p class=\"diff-summary\">{added} added, {removed} removed</p>",
+        html_escape(&first.id),
+        html_escape(first_name),
+        html_escape(&second.id),
+        html_escape(second_name),
+    );
+    if first_slice.truncated || second_slice.truncated {
+        body.push_str("<p class=\"muted\">Text truncated at 1 MiB for this diff.</p>");
+    }
+    body.push_str("<pre class=\"diff\">");
+    for line in &diff {
+        let (class, marker) = match line.kind {
+            DiffKind::Same => ("diff-same", "  "),
+            DiffKind::Add => ("diff-add", "+ "),
+            DiffKind::Delete => ("diff-delete", "- "),
+        };
+        body.push_str(&format!(
+            "<span class=\"diff-line {class}\">{}{}</span>",
+            marker,
+            html_escape(&line.text)
+        ));
+    }
+    body.push_str("</pre>");
+    page(&footer, "Diff", None, true, PageKind::Other, &body).into_response()
+}
+
 async fn favicon_handler(State(state): State<AppState>) -> Response {
     let store = state.store();
     let Some(favicon) = &store.config.favicon else {
@@ -3028,6 +3222,7 @@ pub fn ui_router(state: AppState) -> Router<AppState> {
         .route("/pastes", get(list_handler))
         .route("/view/{date}/{random}", get(view_dated))
         .route("/view/{random}", get(view_bare))
+        .route("/diff", get(diff_handler))
         .layer(map_response(deny_framing))
 }
 
@@ -3873,6 +4068,44 @@ mod tests {
             StatusCode::FORBIDDEN,
             "a cross-site delete post must be rejected"
         );
+    }
+
+    #[test]
+    fn line_diff_marks_unchanged_added_and_removed_lines() {
+        let diff = diff_text_lines("one\ntwo\nthree\n", "one\nTWO\nthree\nfour\n")
+            .expect("the diff must build");
+        assert_eq!(
+            diff,
+            vec![
+                DiffLine {
+                    kind: DiffKind::Same,
+                    text: "one".to_string(),
+                },
+                DiffLine {
+                    kind: DiffKind::Delete,
+                    text: "two".to_string(),
+                },
+                DiffLine {
+                    kind: DiffKind::Add,
+                    text: "TWO".to_string(),
+                },
+                DiffLine {
+                    kind: DiffKind::Same,
+                    text: "three".to_string(),
+                },
+                DiffLine {
+                    kind: DiffKind::Add,
+                    text: "four".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn line_diff_rejects_text_over_the_line_cap() {
+        let large = "x\n".repeat(2001);
+        let error = diff_text_lines(&large, "").expect_err("the line cap must reject");
+        assert!(error.contains("2000"));
     }
 
     #[test]

@@ -1654,6 +1654,89 @@ async fn list_page_prepopulates_the_configured_default_window() {
 }
 
 #[tokio::test]
+async fn diff_page_renders_added_removed_and_escaped_lines() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let old = store
+        .store_text(b"same\nold\n<script>alert(1)</script>\n", None, None, None)
+        .await
+        .expect("old text must store");
+    let new = store
+        .store_text(b"same\nnew\n<script>alert(1)</script>\n", None, None, None)
+        .await
+        .expect("new text must store");
+    let app = common::app(store);
+
+    let request = common::request(
+        "GET",
+        &format!("/diff?a={}&b={}", old.id, new.id),
+        &[],
+        Vec::new(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+    assert!(
+        page.contains("diff-same"),
+        "unchanged lines must render: {page}"
+    );
+    assert!(
+        page.contains("diff-delete"),
+        "removed lines must render: {page}"
+    );
+    assert!(page.contains("diff-add"), "added lines must render: {page}");
+    assert!(
+        page.contains("- old"),
+        "the removed line must have a marker: {page}"
+    );
+    assert!(
+        page.contains("+ new"),
+        "the added line must have a marker: {page}"
+    );
+    assert!(page.contains("1 added") && page.contains("1 removed"));
+    assert!(
+        page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "diff lines must be HTML-escaped: {page}"
+    );
+    assert!(!page.contains("<script>alert(1)</script>"));
+}
+
+#[tokio::test]
+async fn diff_page_rejects_missing_and_non_text_pastes() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"text\n", None, None, None)
+        .await
+        .expect("text must store");
+    let png = store
+        .store_text(
+            b"\x89PNG\r\n\x1a\nfake-body",
+            Some("pic.png"),
+            Some("image/png"),
+            None,
+        )
+        .await
+        .expect("png must store");
+    let app = common::app(store);
+
+    let request = common::request("GET", "/diff", &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html_text(&body).contains("a and b"));
+
+    let request = common::request(
+        "GET",
+        &format!("/diff?a={}&b={}", text.id, png.id),
+        &[],
+        Vec::new(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html_text(&body).contains("text"));
+}
+
+#[tokio::test]
 async fn view_page_renders_text_escaped_and_images_inline() {
     let fake = FakeS3::start().await;
     let store = fake.store().await;
