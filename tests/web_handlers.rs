@@ -260,8 +260,18 @@ async fn list_page_offers_row_motion_shortcuts() {
     assert!(page.contains("Select the next or previous paste"));
     assert!(page.contains("Select the first or last paste"));
     assert!(
+        page.contains("<dt><kbd>d</kbd> <kbd>d</kbd></dt><dd>Delete the selected paste</dd>"),
+        "the list help must list the dd delete shortcut: {page}"
+    );
+    assert!(
         page.contains("querySelectorAll('tr.paste-row')"),
         "the shortcut script must find the paste rows: {page}"
+    );
+    assert!(
+        page.contains("event.key === 'd' && listPage")
+            && page.contains("startPending('d')")
+            && page.contains("deleteSelectedRow"),
+        "the shortcut script must wire dd to the selected row delete form: {page}"
     );
     assert!(
         !page.contains("Copy the paste content"),

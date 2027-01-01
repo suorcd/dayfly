@@ -423,7 +423,7 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
   const textPre = () => document.querySelector('.content-box pre');
   const hasCssHighlights = Boolean(window.CSS && window.CSS.highlights && typeof Highlight === 'function');
   let selectedRow = -1;
-  let pendingG = false;
+  let pendingChord = '';
   let pendingTimer = 0;
   let helpReturnFocus = null;
   let commandReturnFocus = null;
@@ -798,6 +798,14 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
     rows[next].scrollIntoView({ block: 'nearest' });
   };
 
+  const deleteSelectedRow = () => {
+    if (selectedRow < 0 || !rows[selectedRow]) return;
+    const rowForm = rows[selectedRow].querySelector('form[action="/ui/delete"]');
+    if (!rowForm) return;
+    if (typeof rowForm.requestSubmit === 'function') rowForm.requestSubmit();
+    else rowForm.submit();
+  };
+
   const stepRow = (delta) => {
     if (rows.length === 0) return;
     if (selectedRow === -1) {
@@ -823,16 +831,16 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
   };
 
   const clearPending = () => {
-    pendingG = false;
+    pendingChord = '';
     if (pendingTimer) {
       window.clearTimeout(pendingTimer);
       pendingTimer = 0;
     }
   };
 
-  const startPending = () => {
+  const startPending = (key) => {
     clearPending();
-    pendingG = true;
+    pendingChord = key;
     pendingTimer = window.setTimeout(clearPending, 1500);
   };
 
@@ -871,7 +879,7 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
         setHelpOpen(false);
         return;
       }
-      if (pendingG) {
+      if (pendingChord) {
         event.preventDefault();
         clearPending();
       }
@@ -880,15 +888,19 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
 
     if (inTextField(event.target)) return;
 
-    if (pendingG) {
+    if (pendingChord) {
       const key = event.key;
+      const chord = pendingChord;
       clearPending();
-      if (key === 'n' || key === 'p' || key === 'a' || key === 'g') {
+      if (chord === 'g' && (key === 'n' || key === 'p' || key === 'a' || key === 'g')) {
         event.preventDefault();
         if (key === 'n') window.location.href = '/';
         else if (key === 'p') window.location.href = '/pastes';
         else if (key === 'a') window.location.href = '/.well-known/dayfly.json';
         else goTop();
+      } else if (chord === 'd' && key === 'd') {
+        event.preventDefault();
+        deleteSelectedRow();
       }
       return;
     }
@@ -915,7 +927,13 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
 
     if (event.key === 'g') {
       event.preventDefault();
-      startPending();
+      startPending('g');
+      return;
+    }
+
+    if (event.key === 'd' && listPage) {
+      event.preventDefault();
+      startPending('d');
       return;
     }
 
@@ -1092,6 +1110,7 @@ fn shortcut_help(kind: PageKind, body: &str) -> String {
 <dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Select the next or previous paste</dd>
 <dt><kbd>g</kbd> <kbd>g</kbd> / <kbd>G</kbd></dt><dd>Select the first or last paste</dd>
 <dt><kbd>Enter</kbd></dt><dd>Open the selected paste</dd>
+<dt><kbd>d</kbd> <kbd>d</kbd></dt><dd>Delete the selected paste</dd>
 <dt><kbd>/</kbd></dt><dd>Focus the search field</dd>
 </dl></section>"#,
             );
