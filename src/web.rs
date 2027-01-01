@@ -124,6 +124,8 @@ th:nth-child(4){text-align:center}
 .copy-content{position:absolute;top:.5rem;right:.5rem}
 pre.numbered{counter-reset:line;white-space:pre;overflow-x:auto}
 pre.syntax{white-space:pre;overflow-x:auto}
+.content-box pre.wrap{white-space:pre-wrap;word-wrap:break-word}
+.content-box pre.nowrap{white-space:pre;word-wrap:normal;overflow-x:auto}
 pre.numbered .line{counter-increment:line}
 pre.numbered .ln{user-select:none}
 pre.numbered .ln::before{content:counter(line);display:inline-block;min-width:3ch;margin-right:1ch;text-align:right;opacity:.5}
@@ -203,6 +205,13 @@ footer{text-align:center;font-size:.85rem;margin-top:2rem;padding-top:1rem;borde
 .shortcut-help-open:hover{border-color:#0abdc6;box-shadow:0 0 10px rgba(10,189,198,.35)}
 kbd{font-family:inherit;font-size:.85rem;padding:.05rem .35rem;border:1px solid #0abdc6;border-radius:4px;background:rgba(19,62,124,.5)}
 tr.paste-row.selected td{background:rgba(10,189,198,.18);border-color:#ea00d9}
+.command-bar{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);z-index:30;width:min(40rem,calc(100vw - 2rem));padding:.5rem .75rem;background:#091833;border:1px dashed #0abdc6;border-radius:6px;box-shadow:0 0 18px rgba(10,189,198,.35)}
+.command-bar[hidden]{display:none}
+.command-bar form{display:flex;align-items:center;gap:.35rem;background:none;border:0;border-radius:0;padding:0;margin:0;backdrop-filter:none}
+.command-bar label{color:#0abdc6;font-weight:bold}
+.command-bar input{flex:1;min-width:0}
+.command-status{margin:.35rem 0 0;color:#ffb86c;font-size:.9rem}
+.command-status[hidden]{display:none}
 @media (max-width:768px){body{padding:12px} header{flex-direction:column} nav{flex-direction:column;align-items:flex-start;gap:.5rem} nav a{font-size:.9rem}}
 "#;
 
@@ -379,7 +388,11 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
   const help = document.getElementById('shortcut-help');
   const openButton = document.getElementById('shortcut-help-open');
   const closeButton = document.getElementById('shortcut-help-close');
-  if (!help || !openButton || !closeButton) return;
+  const commandBar = document.getElementById('command-bar');
+  const commandForm = document.getElementById('command-form');
+  const commandInput = document.getElementById('command-input');
+  const commandStatus = document.getElementById('command-status');
+  if (!help || !openButton || !closeButton || !commandBar || !commandForm || !commandInput || !commandStatus) return;
 
   const rows = Array.from(document.querySelectorAll('tr.paste-row'));
   const search = document.querySelector('input[name="q"]');
@@ -394,6 +407,7 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
   let pendingG = false;
   let pendingTimer = 0;
   let helpReturnFocus = null;
+  let commandReturnFocus = null;
 
   openButton.hidden = false;
 
@@ -432,6 +446,108 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
 
   openButton.addEventListener('click', () => setHelpOpen(help.hidden));
   closeButton.addEventListener('click', () => setHelpOpen(false));
+
+  const setCommandOpen = (open) => {
+    if (open) {
+      commandReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      commandStatus.hidden = true;
+      commandStatus.textContent = '';
+      commandInput.value = '';
+      commandBar.hidden = false;
+      commandInput.focus();
+    } else {
+      commandBar.hidden = true;
+      commandStatus.hidden = true;
+      commandStatus.textContent = '';
+      commandInput.value = '';
+      if (commandReturnFocus && document.contains(commandReturnFocus)) {
+        commandReturnFocus.focus();
+      }
+      commandReturnFocus = null;
+    }
+  };
+
+  const showCommandError = (message) => {
+    commandStatus.textContent = message;
+    commandStatus.hidden = false;
+  };
+
+  const updateViewParam = (name, value) => {
+    if (copyLink) {
+      const target = new URL(copyLink.dataset.copy, window.location.origin);
+      target.searchParams.set(name, value);
+      copyLink.dataset.copy = target.pathname + target.search;
+    }
+    if (rawLink) {
+      const target = new URL(rawLink.getAttribute('href'), window.location.origin);
+      target.searchParams.set(name, value);
+      rawLink.setAttribute('href', target.pathname + target.search);
+    }
+  };
+
+  const runCommand = (raw) => {
+    const text = raw.trim().toLowerCase();
+    if (!text) {
+      setCommandOpen(false);
+      return;
+    }
+    const words = text.split(/\s+/);
+    if (words.length === 1 && words[0] === 'help') {
+      setCommandOpen(false);
+      setHelpOpen(true);
+      return;
+    }
+    if (words[0] !== 'set' || words.length !== 2) {
+      showCommandError('Unknown command: ' + text);
+      return;
+    }
+    const name = words[1];
+    if (name === 'number' || name === 'nonumber') {
+      const pre = document.querySelector('.content-box pre');
+      if (!pre) {
+        showCommandError('No text preview on this page.');
+        return;
+      }
+      const want = name === 'number';
+      if (pre.classList.contains('numbered') === want) {
+        setCommandOpen(false);
+        return;
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.set('line_numbers', want ? 'on' : 'off');
+      window.location.assign(url.href);
+      return;
+    }
+    if (name === 'wrap' || name === 'nowrap') {
+      const pre = document.querySelector('.content-box pre');
+      if (!pre) {
+        showCommandError('No text preview on this page.');
+        return;
+      }
+      const wrap = name === 'wrap';
+      pre.classList.toggle('wrap', wrap);
+      pre.classList.toggle('nowrap', !wrap);
+      const url = new URL(window.location.href);
+      url.searchParams.set('wrap', wrap ? 'on' : 'off');
+      window.history.replaceState(null, '', url.href);
+      updateViewParam('wrap', wrap ? 'on' : 'off');
+      setCommandOpen(false);
+      return;
+    }
+    showCommandError('Unknown command: ' + text);
+  };
+
+  commandForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    runCommand(commandInput.value);
+  });
+  commandInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setCommandOpen(false);
+    }
+  });
 
   const selectRow = (index) => {
     if (rows.length === 0) return;
@@ -499,6 +615,11 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
     if (event.key === 'Escape') {
+      if (!commandBar.hidden) {
+        event.preventDefault();
+        setCommandOpen(false);
+        return;
+      }
       if (!help.hidden) {
         event.preventDefault();
         setHelpOpen(false);
@@ -533,6 +654,12 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
     }
 
     if (!help.hidden) return;
+
+    if (event.key === ':') {
+      event.preventDefault();
+      setCommandOpen(true);
+      return;
+    }
 
     if (event.key === 'g') {
       event.preventDefault();
@@ -685,6 +812,8 @@ fn shortcut_help(kind: PageKind, body: &str) -> String {
     let mut sections = String::from(
         r#"<section><h3>Global</h3><dl>
 <dt><kbd>?</kbd></dt><dd>Show or close this help pane</dd>
+<dt><kbd>:</kbd></dt><dd>Open command mode</dd>
+<dt><kbd>:help</kbd></dt><dd>Show or close this help pane</dd>
 <dt><kbd>g</kbd> <kbd>n</kbd></dt><dd>Open the new paste page</dd>
 <dt><kbd>g</kbd> <kbd>p</kbd></dt><dd>Open the current pastes page</dd>
 <dt><kbd>g</kbd> <kbd>a</kbd></dt><dd>Open the API description</dd>
@@ -721,6 +850,16 @@ fn shortcut_help(kind: PageKind, body: &str) -> String {
                  <dt><kbd>r</kbd></dt><dd>Open the raw paste</dd>\
                  </dl></section>",
             );
+            if body.contains("<pre") {
+                sections.push_str(
+                    "<section><h3>Commands</h3><dl>\
+                     <dt><kbd>:set number</kbd></dt><dd>Show line numbers</dd>\
+                     <dt><kbd>:set nonumber</kbd></dt><dd>Hide line numbers</dd>\
+                     <dt><kbd>:set wrap</kbd></dt><dd>Wrap long lines</dd>\
+                     <dt><kbd>:set nowrap</kbd></dt><dd>Do not wrap long lines</dd>\
+                     </dl></section>",
+                );
+            }
             sections.push_str(motion_shortcuts());
         }
         PageKind::Other => {
@@ -761,8 +900,13 @@ fn page(
     };
     let help = shortcut_help(kind, body);
     let footer = footer.render();
+    let command_bar = "<div class=\"command-bar\" id=\"command-bar\" hidden>\
+         <form id=\"command-form\"><label for=\"command-input\">:</label>\
+         <input type=\"text\" id=\"command-input\" name=\"command\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Command\">\
+         </form><p class=\"command-status\" id=\"command-status\" aria-live=\"polite\" hidden></p>\
+         </div>";
     let mut response = Html(format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title} — dayfly</title>\n<style>{CSS}</style>\n</head>\n<body>\n<header><nav><span class=\"prompt\">~/dayfly $</span>{nav}<button type=\"button\" id=\"shortcut-help-open\" class=\"shortcut-help-open\" aria-controls=\"shortcut-help\" aria-expanded=\"false\" hidden>?</button></nav></header>\n{heading}{body}\n{help}\n{SHORTCUTS_SCRIPT}\n<footer>{footer}</footer>\n</body>\n</html>\n"
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title} — dayfly</title>\n<style>{CSS}</style>\n</head>\n<body>\n<header><nav><span class=\"prompt\">~/dayfly $</span>{nav}<button type=\"button\" id=\"shortcut-help-open\" class=\"shortcut-help-open\" aria-controls=\"shortcut-help\" aria-expanded=\"false\" hidden>?</button></nav></header>\n{heading}{body}\n{command_bar}\n{help}\n{SHORTCUTS_SCRIPT}\n<footer>{footer}</footer>\n</body>\n</html>\n"
     ))
     .into_response();
     response
@@ -2287,6 +2431,7 @@ const MAX_NUMBERED_LINES: usize = 5_000;
 struct ViewOptions {
     line_numbers: bool,
     syntax: syntax::Choice,
+    wrap: Option<bool>,
     /// The normalized display query for the Copy link and Raw link.
     link_query: String,
 }
@@ -2342,11 +2487,41 @@ fn parse_view_options(
             ),
         };
 
+    let wrap = match query.get("wrap") {
+        Some(value) => {
+            let parsed = parse_bool_flag(value).ok_or_else(|| {
+                "invalid wrap: expected on, off, 1, 0, true, false, yes, or no".to_string()
+            })?;
+            push_view_query(&mut link_query, "wrap", if parsed { "on" } else { "off" });
+            Some(parsed)
+        }
+        None => None,
+    };
+
     Ok(ViewOptions {
         line_numbers,
         syntax,
+        wrap,
         link_query,
     })
+}
+
+/// Add an explicit wrap or nowrap class to the generated `<pre>` tag.
+fn pre_with_wrap(pre: String, wrap: Option<bool>) -> String {
+    let Some(wrap) = wrap else {
+        return pre;
+    };
+    let class = if wrap { "wrap" } else { "nowrap" };
+    if let Some(rest) = pre.strip_prefix("<pre class=\"") {
+        if let Some(end) = rest.find('"') {
+            let existing = &rest[..end];
+            let after = &rest[end + 1..];
+            return format!("<pre class=\"{existing} {class}\"{after}");
+        }
+    } else if let Some(rest) = pre.strip_prefix("<pre>") {
+        return format!("<pre class=\"{class}\">{rest}");
+    }
+    pre
 }
 
 /// Render the text preview, optionally with presentation-only line numbers.
@@ -2458,6 +2633,7 @@ async fn view_inner(
                         .unwrap_or_else(|| text_pre_view(&s.text, options.line_numbers)),
                     None => text_pre_view(&s.text, options.line_numbers),
                 };
+                let pre = pre_with_wrap(pre, options.wrap);
                 body.push_str(&format!(
                     "<hr>\
                      <div class=\"content-box\"><button type=\"button\" class=\"copy-content\" \
@@ -3485,5 +3661,28 @@ mod tests {
         query.insert("syntax".to_string(), "rust".to_string());
         let options = parse_view_options(&query, false).expect("the options must parse");
         assert_eq!(options.link_query, "?line_numbers=on&syntax=rust");
+    }
+
+    #[test]
+    fn view_options_parse_and_normalize_wrap() {
+        let mut query = HashMap::new();
+        let options = parse_view_options(&query, false).expect("defaults must parse");
+        assert_eq!(options.wrap, None);
+        assert_eq!(options.link_query, "");
+
+        query.insert("wrap".to_string(), "1".to_string());
+        let options = parse_view_options(&query, false).expect("wrap=1 must parse");
+        assert_eq!(options.wrap, Some(true));
+        assert_eq!(options.link_query, "?wrap=on");
+
+        query.insert("wrap".to_string(), "no".to_string());
+        let options = parse_view_options(&query, false).expect("wrap=no must parse");
+        assert_eq!(options.wrap, Some(false));
+        assert_eq!(options.link_query, "?wrap=off");
+
+        query.insert("wrap".to_string(), "maybe".to_string());
+        let error = parse_view_options(&query, false).expect_err("a bad wrap must fail");
+        assert!(error.contains("wrap"));
+        assert!(error.contains("expected"));
     }
 }

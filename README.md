@@ -1764,15 +1764,17 @@ instance.
 
 ### View display parameters
 
-`GET /view/<id>` accepts two typed display parameters.
+`GET /view/<id>` accepts three typed display parameters.
 
 | Parameter | Type | Accepted values | Default |
 | --- | --- | --- | --- |
 | `line_numbers` | boolean | `on`, `off`, `1`, `0`, `true`, `false`, `yes`, `no` | `DAYFLY_VIEW_LINE_NUMBERS` |
 | `syntax` | enum | `auto`, `none`, or a language name | `none` |
+| `wrap` | boolean | `on`, `off`, `1`, `0`, `true`, `false`, `yes`, `no` | Wrap plain text; do not wrap numbered or highlighted text |
 
 - A missing parameter uses its default.
 - A valid parameter overrides the default for one response. It does not change the stored paste.
+- `wrap=on` wraps long lines. `wrap=off` prevents wrapping and keeps horizontal scroll.
 - `syntax=auto` uses the filename extension.
 - An invalid value returns 400 with the parameter and the accepted values.
 - An unknown parameter is ignored.
@@ -1788,6 +1790,7 @@ Examples:
 /view/<id>?line_numbers=on
 /view/<id>?line_numbers=off&syntax=none
 /view/<id>?syntax=rust
+/view/<id>?syntax=rust&wrap=off
 /view/<id>?syntax=auto
 ```
 
@@ -1840,6 +1843,11 @@ lists the global keys and the keys for the current page.
 
 The script ignores keys that start in a text field. The keys do not
 include destructive actions.
+
+Press `:` to open command mode. `:help` opens the help pane. On a text
+view, `:set number` and `:set nonumber` show or hide line numbers.
+`:set wrap` and `:set nowrap` wrap or do not wrap long lines. Press
+`Esc` to close the command bar.
 
 ### Write-route origin check
 

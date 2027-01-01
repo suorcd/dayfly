@@ -270,6 +270,86 @@ async fn list_page_offers_row_motion_shortcuts() {
 }
 
 #[tokio::test]
+async fn view_page_command_mode_has_a_hidden_bar_and_help() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"view text", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+    let request = common::request("GET", &format!("/view/{}", text.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(
+        page.contains("<div class=\"command-bar\" id=\"command-bar\" hidden>"),
+        "the page must render a hidden command bar: {page}"
+    );
+    assert!(page.contains("id=\"command-input\""));
+    assert!(page.contains("id=\"command-status\""));
+    assert!(page.contains("Open command mode"));
+    assert!(page.contains("<kbd>:set number</kbd>"));
+    assert!(page.contains("Show line numbers"));
+    assert!(page.contains("<kbd>:set nonumber</kbd>"));
+    assert!(page.contains("Hide line numbers"));
+    assert!(page.contains("<kbd>:set wrap</kbd>"));
+    assert!(page.contains("Wrap long lines"));
+    assert!(page.contains("<kbd>:set nowrap</kbd>"));
+    assert!(page.contains("Do not wrap long lines"));
+    assert!(
+        page.contains("commandForm.addEventListener('submit'")
+            && page.contains("runCommand(commandInput.value)")
+            && page.contains("history.replaceState"),
+        "the page must wire the command mode actions: {page}"
+    );
+}
+
+#[tokio::test]
+async fn view_query_wrap_sets_the_pre_class() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let stored = store
+        .store_text(b"one long line", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+
+    let request = common::request("GET", &format!("/view/{}", stored.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html_text(&body).contains("<pre>one long line</pre>"));
+
+    let request = common::request(
+        "GET",
+        &format!("/view/{}?wrap=on", stored.id),
+        &[],
+        Vec::new(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html_text(&body).contains("<pre class=\"wrap\">one long line</pre>"),
+        "wrap=on must add the wrap class"
+    );
+
+    let request = common::request(
+        "GET",
+        &format!("/view/{}?line_numbers=on&wrap=off", stored.id),
+        &[],
+        Vec::new(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+    assert!(
+        page.contains("<pre class=\"numbered nowrap\">"),
+        "wrap=off must keep the nowrap class with line numbers: {page}"
+    );
+}
+
+#[tokio::test]
 async fn view_page_offers_action_shortcuts() {
     let fake = FakeS3::start().await;
     let store = fake.store().await;
@@ -2356,7 +2436,10 @@ async fn view_query_links_keep_display_parameters() {
 
     let request = common::request(
         "GET",
-        &format!("/view/{}?line_numbers=1&syntax=rust&unused=1", stored.id),
+        &format!(
+            "/view/{}?line_numbers=1&syntax=rust&wrap=off&unused=1",
+            stored.id
+        ),
         &[],
         Vec::new(),
     );
@@ -2364,7 +2447,7 @@ async fn view_query_links_keep_display_parameters() {
     assert_eq!(status, StatusCode::OK);
     let page = html_text(&body);
     let raw = format!(
-        "href=\"/raw/{}?line_numbers=on&amp;syntax=rust\"",
+        "href=\"/raw/{}?line_numbers=on&amp;syntax=rust&amp;wrap=off\"",
         stored.id
     );
     assert!(
@@ -2372,7 +2455,7 @@ async fn view_query_links_keep_display_parameters() {
         "the raw link must keep the display parameters: {page}"
     );
     let copy = format!(
-        "data-copy=\"/view/{}?line_numbers=on&amp;syntax=rust\"",
+        "data-copy=\"/view/{}?line_numbers=on&amp;syntax=rust&amp;wrap=off\"",
         stored.id
     );
     assert!(
