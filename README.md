@@ -1838,16 +1838,20 @@ lists the global keys and the keys for the current page.
   and `G` select the first or last row. `Enter` opens the selected
   paste. `/` focuses the search field.
 - View: `c` copies the paste content, `y` copies the paste link, `m`
-  opens or closes the metadata panel, and `r` opens the raw paste.
+  opens or closes the metadata panel, and `r` opens the raw paste. On
+  a text view, `/` finds text in the paste and `n`/`N` go to the next
+  or previous match.
 - New paste: `Ctrl+Enter` or `Cmd+Enter` creates the paste.
 
 The script ignores keys that start in a text field. The keys do not
 include destructive actions.
 
-Press `:` to open command mode. `:help` opens the help pane. On a text
-view, `:set number` and `:set nonumber` show or hide line numbers.
-`:set wrap` and `:set nowrap` wrap or do not wrap long lines. Press
-`Esc` to close the command bar.
+Press `:` to open command mode. `:help` opens the help pane. `:new`,
+`:pastes`, `:api`, and `:raw` open those pages. On a text view,
+`:set number` and `:set nonumber` show or hide line numbers. `:set
+wrap` and `:set nowrap` wrap or do not wrap long lines. `:set syntax
+<language>` sets the syntax highlighter. Press `Esc` to close the
+command bar.
 
 ### Write-route origin check
 

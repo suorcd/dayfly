@@ -205,13 +205,17 @@ footer{text-align:center;font-size:.85rem;margin-top:2rem;padding-top:1rem;borde
 .shortcut-help-open:hover{border-color:#0abdc6;box-shadow:0 0 10px rgba(10,189,198,.35)}
 kbd{font-family:inherit;font-size:.85rem;padding:.05rem .35rem;border:1px solid #0abdc6;border-radius:4px;background:rgba(19,62,124,.5)}
 tr.paste-row.selected td{background:rgba(10,189,198,.18);border-color:#ea00d9}
-.command-bar{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);z-index:30;width:min(40rem,calc(100vw - 2rem));padding:.5rem .75rem;background:#091833;border:1px dashed #0abdc6;border-radius:6px;box-shadow:0 0 18px rgba(10,189,198,.35)}
-.command-bar[hidden]{display:none}
-.command-bar form{display:flex;align-items:center;gap:.35rem;background:none;border:0;border-radius:0;padding:0;margin:0;backdrop-filter:none}
-.command-bar label{color:#0abdc6;font-weight:bold}
-.command-bar input{flex:1;min-width:0}
+.command-bar,.find-bar{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);z-index:30;width:min(40rem,calc(100vw - 2rem));padding:.5rem .75rem;background:#091833;border:1px dashed #0abdc6;border-radius:6px;box-shadow:0 0 18px rgba(10,189,198,.35)}
+.command-bar[hidden],.find-bar[hidden]{display:none}
+.command-bar form,.find-bar form{display:flex;align-items:center;gap:.35rem;background:none;border:0;border-radius:0;padding:0;margin:0;backdrop-filter:none}
+.command-bar label,.find-bar label{color:#0abdc6;font-weight:bold}
+.command-bar input,.find-bar input{flex:1;min-width:0}
 .command-status{margin:.35rem 0 0;color:#ffb86c;font-size:.9rem}
 .command-status[hidden]{display:none}
+.find-bar button{padding:.15rem .5rem;font-size:.85rem}
+.find-status{color:#0abdc6;font-size:.85rem;white-space:nowrap}
+::highlight(dayfly-find){background:rgba(10,189,198,.35)}
+::highlight(dayfly-find-current){background:#ea00d9;color:#091833}
 @media (max-width:768px){body{padding:12px} header{flex-direction:column} nav{flex-direction:column;align-items:flex-start;gap:.5rem} nav a{font-size:.9rem}}
 "#;
 
@@ -392,7 +396,15 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
   const commandForm = document.getElementById('command-form');
   const commandInput = document.getElementById('command-input');
   const commandStatus = document.getElementById('command-status');
+  const findBar = document.getElementById('find-bar');
+  const findForm = document.getElementById('find-form');
+  const findInput = document.getElementById('find-input');
+  const findStatus = document.getElementById('find-status');
+  const findPrev = document.getElementById('find-prev');
+  const findNext = document.getElementById('find-next');
+  const findClose = document.getElementById('find-close');
   if (!help || !openButton || !closeButton || !commandBar || !commandForm || !commandInput || !commandStatus) return;
+  if (!findBar || !findForm || !findInput || !findStatus || !findPrev || !findNext || !findClose) return;
 
   const rows = Array.from(document.querySelectorAll('tr.paste-row'));
   const search = document.querySelector('input[name="q"]');
@@ -403,11 +415,19 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
   const rawLink = document.querySelector('a.button[href^="/raw/"]');
   const listPage = rows.length > 0 || Boolean(search);
   const viewPage = Boolean(copyLink || copyContent || metadataToggle);
+  const textPre = () => document.querySelector('.content-box pre');
+  const hasCssHighlights = Boolean(window.CSS && window.CSS.highlights && typeof Highlight === 'function');
   let selectedRow = -1;
   let pendingG = false;
   let pendingTimer = 0;
   let helpReturnFocus = null;
   let commandReturnFocus = null;
+  let findReturnFocus = null;
+  let findQuery = '';
+  let findRanges = [];
+  let findIndex = -1;
+  let findTruncated = false;
+  let findUsedSelection = false;
 
   openButton.hidden = false;
 
@@ -486,22 +506,57 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
   };
 
   const runCommand = (raw) => {
-    const text = raw.trim().toLowerCase();
+    const trimmed = raw.trim();
+    const text = trimmed.toLowerCase();
     if (!text) {
       setCommandOpen(false);
       return;
     }
-    const words = text.split(/\s+/);
-    if (words.length === 1 && words[0] === 'help') {
-      setCommandOpen(false);
-      setHelpOpen(true);
+    const parts = trimmed.split(/\s+/);
+    const command = parts[0].toLowerCase();
+    if (parts.length === 1) {
+      if (command === 'help') {
+        setCommandOpen(false);
+        setHelpOpen(true);
+        return;
+      }
+      if (command === 'new') {
+        window.location.href = '/';
+        return;
+      }
+      if (command === 'pastes') {
+        window.location.href = '/pastes';
+        return;
+      }
+      if (command === 'api') {
+        window.location.href = '/.well-known/dayfly.json';
+        return;
+      }
+      if (command === 'raw') {
+        if (!rawLink) {
+          showCommandError('No raw link on this page.');
+          return;
+        }
+        window.location.href = rawLink.href;
+        return;
+      }
+    }
+    if (command === 'set' && parts.length === 3 && parts[1].toLowerCase() === 'syntax') {
+      const pre = document.querySelector('.content-box pre');
+      if (!pre) {
+        showCommandError('No text preview on this page.');
+        return;
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.set('syntax', parts[2]);
+      window.location.assign(url.href);
       return;
     }
-    if (words[0] !== 'set' || words.length !== 2) {
+    if (command !== 'set' || parts.length !== 2) {
       showCommandError('Unknown command: ' + text);
       return;
     }
-    const name = words[1];
+    const name = parts[1].toLowerCase();
     if (name === 'number' || name === 'nonumber') {
       const pre = document.querySelector('.content-box pre');
       if (!pre) {
@@ -548,6 +603,187 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
       setCommandOpen(false);
     }
   });
+
+  const clearFindHighlights = () => {
+    if (hasCssHighlights) {
+      CSS.highlights.delete('dayfly-find');
+      CSS.highlights.delete('dayfly-find-current');
+    } else if (findUsedSelection && window.getSelection) {
+      window.getSelection().removeAllRanges();
+      findUsedSelection = false;
+    }
+  };
+
+  const applyFindHighlights = () => {
+    if (hasCssHighlights) {
+      if (findRanges.length === 0) {
+        clearFindHighlights();
+        return;
+      }
+      CSS.highlights.set('dayfly-find', new Highlight(...findRanges));
+      if (findIndex >= 0 && findRanges[findIndex]) {
+        CSS.highlights.set('dayfly-find-current', new Highlight(findRanges[findIndex]));
+      } else {
+        CSS.highlights.delete('dayfly-find-current');
+      }
+      return;
+    }
+    if (!window.getSelection) return;
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    findUsedSelection = false;
+    if (findIndex >= 0 && findRanges[findIndex]) {
+      selection.addRange(findRanges[findIndex].cloneRange());
+      findUsedSelection = true;
+    }
+  };
+
+  const updateFindStatus = () => {
+    if (!findInput.value) {
+      findStatus.textContent = '';
+      return;
+    }
+    if (!findRanges.length) {
+      findStatus.textContent = 'No matches';
+      return;
+    }
+    const suffix = findTruncated ? '+' : '';
+    findStatus.textContent = (findIndex + 1) + ' of ' + findRanges.length + suffix;
+  };
+
+  const scrollToFindMatch = () => {
+    if (findIndex < 0 || !findRanges[findIndex]) return;
+    const range = findRanges[findIndex];
+    const node = range.startContainer;
+    const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    if (element && typeof element.scrollIntoView === 'function') {
+      element.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
+  };
+
+  const buildFindRanges = (pre, query) => {
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let text = '';
+    let node = walker.nextNode();
+    while (node) {
+      const value = node.nodeValue || '';
+      if (value.length > 0) {
+        nodes.push({ node, start: text.length, end: text.length + value.length });
+        text += value;
+      }
+      node = walker.nextNode();
+    }
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(escaped, 'gi');
+    const ranges = [];
+    let match = pattern.exec(text);
+    while (match && ranges.length < 500) {
+      const start = match.index;
+      const end = start + match[0].length;
+      let startNode = null;
+      let startOffset = 0;
+      let endNode = null;
+      let endOffset = 0;
+      for (const item of nodes) {
+        if (!startNode && start >= item.start && start < item.end) {
+          startNode = item.node;
+          startOffset = start - item.start;
+        }
+        if (end > item.start && end <= item.end) {
+          endNode = item.node;
+          endOffset = end - item.start;
+          break;
+        }
+      }
+      if (startNode && endNode) {
+        const range = document.createRange();
+        range.setStart(startNode, startOffset);
+        range.setEnd(endNode, endOffset);
+        ranges.push(range);
+      }
+      if (match[0].length === 0) pattern.lastIndex += 1;
+      match = pattern.exec(text);
+    }
+    return { ranges, truncated: Boolean(match) };
+  };
+
+  const runFind = (query) => {
+    const pre = textPre();
+    findQuery = query;
+    findRanges = [];
+    findIndex = -1;
+    findTruncated = false;
+    if (pre && query) {
+      const result = buildFindRanges(pre, query);
+      findRanges = result.ranges;
+      findTruncated = result.truncated;
+      if (findRanges.length) findIndex = 0;
+    }
+    applyFindHighlights();
+    updateFindStatus();
+    scrollToFindMatch();
+  };
+
+  const stepFind = (delta) => {
+    if (!findRanges.length) return;
+    findIndex = (findIndex + delta + findRanges.length) % findRanges.length;
+    applyFindHighlights();
+    updateFindStatus();
+    scrollToFindMatch();
+  };
+
+  const repeatFind = (delta) => {
+    if (!findQuery) return false;
+    if (!findRanges.length) {
+      runFind(findQuery);
+      if (delta < 0) stepFind(-1);
+      return true;
+    }
+    stepFind(delta);
+    return true;
+  };
+
+  const setFindOpen = (open) => {
+    if (open) {
+      findReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      findInput.value = '';
+      findQuery = '';
+      findRanges = [];
+      findIndex = -1;
+      findTruncated = false;
+      clearFindHighlights();
+      updateFindStatus();
+      findBar.hidden = false;
+      findInput.focus();
+    } else {
+      findBar.hidden = true;
+      clearFindHighlights();
+      if (findReturnFocus && document.contains(findReturnFocus)) {
+        findReturnFocus.focus();
+      }
+      findReturnFocus = null;
+    }
+  };
+
+  findForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    stepFind(1);
+  });
+  findInput.addEventListener('input', () => runFind(findInput.value));
+  findInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setFindOpen(false);
+    } else if (event.key === 'Enter' && event.shiftKey) {
+      event.preventDefault();
+      stepFind(-1);
+    }
+  });
+  findPrev.addEventListener('click', () => stepFind(-1));
+  findNext.addEventListener('click', () => stepFind(1));
+  findClose.addEventListener('click', () => setFindOpen(false));
 
   const selectRow = (index) => {
     if (rows.length === 0) return;
@@ -615,6 +851,11 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
     if (event.key === 'Escape') {
+      if (!findBar.hidden) {
+        event.preventDefault();
+        setFindOpen(false);
+        return;
+      }
       if (!commandBar.hidden) {
         event.preventDefault();
         setCommandOpen(false);
@@ -661,6 +902,12 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
       return;
     }
 
+    if ((event.key === 'n' || event.key === 'N') && findQuery) {
+      event.preventDefault();
+      repeatFind(event.key === 'n' ? 1 : -1);
+      return;
+    }
+
     if (event.key === 'g') {
       event.preventDefault();
       startPending();
@@ -685,10 +932,16 @@ const SHORTCUTS_SCRIPT: &str = r#"<script>
     }
 
     if (event.key === '/') {
-      if (!search) return;
-      event.preventDefault();
-      search.focus();
-      if (typeof search.select === 'function') search.select();
+      if (search) {
+        event.preventDefault();
+        search.focus();
+        if (typeof search.select === 'function') search.select();
+        return;
+      }
+      if (textPre()) {
+        event.preventDefault();
+        setFindOpen(true);
+      }
       return;
     }
 
@@ -813,7 +1066,6 @@ fn shortcut_help(kind: PageKind, body: &str) -> String {
         r#"<section><h3>Global</h3><dl>
 <dt><kbd>?</kbd></dt><dd>Show or close this help pane</dd>
 <dt><kbd>:</kbd></dt><dd>Open command mode</dd>
-<dt><kbd>:help</kbd></dt><dd>Show or close this help pane</dd>
 <dt><kbd>g</kbd> <kbd>n</kbd></dt><dd>Open the new paste page</dd>
 <dt><kbd>g</kbd> <kbd>p</kbd></dt><dd>Open the current pastes page</dd>
 <dt><kbd>g</kbd> <kbd>a</kbd></dt><dd>Open the API description</dd>
@@ -847,25 +1099,42 @@ fn shortcut_help(kind: PageKind, body: &str) -> String {
             sections.push_str(
                 "<dt><kbd>y</kbd></dt><dd>Copy the paste link</dd>\
                  <dt><kbd>m</kbd></dt><dd>Open or close the metadata panel</dd>\
-                 <dt><kbd>r</kbd></dt><dd>Open the raw paste</dd>\
-                 </dl></section>",
+                 <dt><kbd>r</kbd></dt><dd>Open the raw paste</dd>",
             );
             if body.contains("<pre") {
                 sections.push_str(
-                    "<section><h3>Commands</h3><dl>\
-                     <dt><kbd>:set number</kbd></dt><dd>Show line numbers</dd>\
-                     <dt><kbd>:set nonumber</kbd></dt><dd>Hide line numbers</dd>\
-                     <dt><kbd>:set wrap</kbd></dt><dd>Wrap long lines</dd>\
-                     <dt><kbd>:set nowrap</kbd></dt><dd>Do not wrap long lines</dd>\
-                     </dl></section>",
+                    "<dt><kbd>/</kbd></dt><dd>Find in the paste</dd>\
+                     <dt><kbd>n</kbd> / <kbd>N</kbd></dt><dd>Go to the next or previous match</dd>",
                 );
             }
+            sections.push_str("</dl></section>");
             sections.push_str(motion_shortcuts());
         }
         PageKind::Other => {
             sections.push_str(motion_shortcuts());
         }
     }
+    let mut commands = String::from(
+        r#"<section><h3>Commands</h3><dl>
+<dt><kbd>:help</kbd></dt><dd>Show or close this help pane</dd>
+<dt><kbd>:new</kbd></dt><dd>Open the new paste page</dd>
+<dt><kbd>:pastes</kbd></dt><dd>Open the current pastes page</dd>
+<dt><kbd>:api</kbd></dt><dd>Open the API description</dd>"#,
+    );
+    if kind == PageKind::View {
+        commands.push_str("<dt><kbd>:raw</kbd></dt><dd>Open the raw paste</dd>");
+    }
+    if kind == PageKind::View && body.contains("<pre") {
+        commands.push_str(
+            "<dt><kbd>:set number</kbd></dt><dd>Show line numbers</dd>\
+             <dt><kbd>:set nonumber</kbd></dt><dd>Hide line numbers</dd>\
+             <dt><kbd>:set wrap</kbd></dt><dd>Wrap long lines</dd>\
+             <dt><kbd>:set nowrap</kbd></dt><dd>Do not wrap long lines</dd>\
+             <dt><kbd>:set syntax &lt;language&gt;</kbd></dt><dd>Set the syntax highlighter</dd>",
+        );
+    }
+    commands.push_str("</dl></section>");
+    sections.push_str(&commands);
     format!(
         "<aside id=\"shortcut-help\" class=\"shortcut-help\" aria-labelledby=\"shortcut-help-title\" hidden>\
          <button type=\"button\" id=\"shortcut-help-close\" class=\"shortcut-help-close\" aria-label=\"Close keyboard shortcuts\">Close</button>\
@@ -905,8 +1174,16 @@ fn page(
          <input type=\"text\" id=\"command-input\" name=\"command\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Command\">\
          </form><p class=\"command-status\" id=\"command-status\" aria-live=\"polite\" hidden></p>\
          </div>";
+    let find_bar = "<div class=\"find-bar\" id=\"find-bar\" hidden>\
+         <form id=\"find-form\" autocomplete=\"off\"><label for=\"find-input\">/</label>\
+         <input type=\"text\" id=\"find-input\" name=\"find\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Find in the paste\">\
+         <span class=\"find-status\" id=\"find-status\" aria-live=\"polite\"></span>\
+         <button type=\"button\" id=\"find-prev\" aria-label=\"Previous match\">Prev</button>\
+         <button type=\"button\" id=\"find-next\" aria-label=\"Next match\">Next</button>\
+         <button type=\"button\" id=\"find-close\" aria-label=\"Close find bar\">Close</button>\
+         </form></div>";
     let mut response = Html(format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title} — dayfly</title>\n<style>{CSS}</style>\n</head>\n<body>\n<header><nav><span class=\"prompt\">~/dayfly $</span>{nav}<button type=\"button\" id=\"shortcut-help-open\" class=\"shortcut-help-open\" aria-controls=\"shortcut-help\" aria-expanded=\"false\" hidden>?</button></nav></header>\n{heading}{body}\n{command_bar}\n{help}\n{SHORTCUTS_SCRIPT}\n<footer>{footer}</footer>\n</body>\n</html>\n"
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title} — dayfly</title>\n<style>{CSS}</style>\n</head>\n<body>\n<header><nav><span class=\"prompt\">~/dayfly $</span>{nav}<button type=\"button\" id=\"shortcut-help-open\" class=\"shortcut-help-open\" aria-controls=\"shortcut-help\" aria-expanded=\"false\" hidden>?</button></nav></header>\n{heading}{body}\n{command_bar}\n{find_bar}\n{help}\n{SHORTCUTS_SCRIPT}\n<footer>{footer}</footer>\n</body>\n</html>\n"
     ))
     .into_response();
     response

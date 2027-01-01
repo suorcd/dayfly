@@ -270,6 +270,71 @@ async fn list_page_offers_row_motion_shortcuts() {
 }
 
 #[tokio::test]
+async fn view_page_offers_in_paste_find() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"alpha beta alpha", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+    let request = common::request("GET", &format!("/view/{}", text.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(
+        page.contains("<div class=\"find-bar\" id=\"find-bar\" hidden>"),
+        "the page must render a hidden find bar: {page}"
+    );
+    assert!(page.contains("id=\"find-input\""));
+    assert!(page.contains("id=\"find-status\""));
+    assert!(page.contains("id=\"find-next\""));
+    assert!(page.contains("id=\"find-prev\""));
+    assert!(page.contains("Find in the paste"));
+    assert!(page.contains("Go to the next or previous match"));
+    assert!(
+        page.contains("document.createTreeWalker")
+            && page.contains("CSS.highlights")
+            && page.contains("findForm.addEventListener('submit'")
+            && page.contains("runFind(findInput.value)"),
+        "the page must wire in-paste find without DOM replacement: {page}"
+    );
+    assert!(
+        !page.contains("innerHTML"),
+        "in-paste find must not rewrite the paste HTML: {page}"
+    );
+}
+
+#[tokio::test]
+async fn view_page_command_mode_supports_syntax_and_navigation() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"fn main() {}\n", Some("main.rs"), Some("text/plain"), None)
+        .await
+        .expect("code must store");
+    let app = common::app(store);
+    let request = common::request("GET", &format!("/view/{}", text.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(page.contains("<kbd>:set syntax &lt;language&gt;</kbd>"));
+    assert!(page.contains("Set the syntax highlighter"));
+    assert!(page.contains("<kbd>:new</kbd>"));
+    assert!(page.contains("<kbd>:pastes</kbd>"));
+    assert!(page.contains("<kbd>:raw</kbd>"));
+    assert!(page.contains("Open the raw paste"));
+    assert!(
+        page.contains("url.searchParams.set('syntax'")
+            && page.contains("command === 'pastes'")
+            && page.contains("command === 'raw'"),
+        "the command handler must implement syntax and navigation commands: {page}"
+    );
+}
+
+#[tokio::test]
 async fn view_page_command_mode_has_a_hidden_bar_and_help() {
     let fake = FakeS3::start().await;
     let store = fake.store().await;
