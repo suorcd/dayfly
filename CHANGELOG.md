@@ -9,6 +9,36 @@ This file starts at 0.6.0. Earlier releases are on the
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
+### Added
+
+- Add vim-style keyboard shortcuts, a help pane, command mode, and
+  in-paste find to the web UI
+  ([#371](https://github.com/suorcd/dayfly/pull/371)).
+- Add a `wrap` view display parameter and command mode controls for
+  line numbers, wrapping, and syntax
+  ([#371](https://github.com/suorcd/dayfly/pull/371)).
+- Add a server-rendered text diff view at `GET /diff?a=<id>&b=<id>`
+  ([#376](https://github.com/suorcd/dayfly/pull/376)).
+- Add append and expiry forms to the paste view with `POST /ui/append`
+  and `POST /ui/ttl`
+  ([#378](https://github.com/suorcd/dayfly/pull/378)).
+
+### Fixed
+
+- Put focus in the text area when the new paste page loads
+  ([#369](https://github.com/suorcd/dayfly/pull/369)).
+
+### Upgrade notes
+
+- The new `/ui/append` and `/ui/ttl` write routes use the origin
+  check, bearer auth, and paste-token rules.
+- The new view features need JavaScript. The plain forms and links
+  still work without it.
+- The container image tags for this release are `v0.8.0`, `sha-<short>`,
+  and `latest`.
+
 ## [0.7.0] - 2026-12-26
 
 ### Added
@@ -218,5 +248,6 @@ This file starts at 0.6.0. Earlier releases are on the
 - The container image tags for this release are `v0.6.0`, `sha-<short>`,
   and `latest`.
 
+[0.8.0]: https://github.com/suorcd/dayfly/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/suorcd/dayfly/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/suorcd/dayfly/compare/v0.5.0...v0.6.0
