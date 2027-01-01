@@ -197,6 +197,268 @@ async fn index_page_renders_the_combined_form_and_the_default_ttl() {
 }
 
 #[tokio::test]
+async fn new_paste_page_offers_global_and_form_shortcuts() {
+    let fake = FakeS3::start().await;
+    let app = common::app(fake.store().await);
+    let request = common::request("GET", "/", &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(
+        page.contains(
+            "<aside id=\"shortcut-help\" class=\"shortcut-help\" \
+             aria-labelledby=\"shortcut-help-title\" hidden>"
+        ),
+        "the page must render the hidden shortcut help pane: {page}"
+    );
+    assert!(
+        page.contains("id=\"shortcut-help-open\"")
+            && page.contains("aria-controls=\"shortcut-help\""),
+        "the header must offer a shortcut help button: {page}"
+    );
+    assert!(page.contains("Keyboard shortcuts"));
+    assert!(page.contains("Show or close this help pane"));
+    assert!(page.contains("<kbd>g</kbd> <kbd>n</kbd>"));
+    assert!(page.contains("Open the new paste page"));
+    assert!(page.contains("Create the paste"));
+    assert!(
+        page.contains("<kbd>Ctrl</kbd>") && page.contains("<kbd>Cmd</kbd>"),
+        "the create shortcut must list both Ctrl and Cmd: {page}"
+    );
+    assert!(
+        !page.contains("Open the selected paste"),
+        "the new paste help must not list list-page shortcuts: {page}"
+    );
+    assert!(
+        page.contains("document.addEventListener('keydown'")
+            && page.contains("inTextField(event.target)"),
+        "the page must load the shared keyboard handler and ignore text fields: {page}"
+    );
+}
+
+#[tokio::test]
+async fn list_page_offers_row_motion_shortcuts() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    store
+        .store_text(b"row text", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+    let request = common::request("GET", "/pastes", &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(
+        page.contains("<tr class=\"paste-row\">"),
+        "each paste row must be marked for keyboard selection: {page}"
+    );
+    assert!(page.contains("Open the selected paste"));
+    assert!(page.contains("Focus the search field"));
+    assert!(page.contains("Select the next or previous paste"));
+    assert!(page.contains("Select the first or last paste"));
+    assert!(
+        page.contains("querySelectorAll('tr.paste-row')"),
+        "the shortcut script must find the paste rows: {page}"
+    );
+    assert!(
+        !page.contains("Copy the paste content"),
+        "the list help must not list view-page shortcuts: {page}"
+    );
+}
+
+#[tokio::test]
+async fn view_page_offers_in_paste_find() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"alpha beta alpha", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+    let request = common::request("GET", &format!("/view/{}", text.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(
+        page.contains("<div class=\"find-bar\" id=\"find-bar\" hidden>"),
+        "the page must render a hidden find bar: {page}"
+    );
+    assert!(page.contains("id=\"find-input\""));
+    assert!(page.contains("id=\"find-status\""));
+    assert!(page.contains("id=\"find-next\""));
+    assert!(page.contains("id=\"find-prev\""));
+    assert!(page.contains("Find in the paste"));
+    assert!(page.contains("Go to the next or previous match"));
+    assert!(
+        page.contains("document.createTreeWalker")
+            && page.contains("CSS.highlights")
+            && page.contains("findForm.addEventListener('submit'")
+            && page.contains("runFind(findInput.value)"),
+        "the page must wire in-paste find without DOM replacement: {page}"
+    );
+    assert!(
+        !page.contains("innerHTML"),
+        "in-paste find must not rewrite the paste HTML: {page}"
+    );
+}
+
+#[tokio::test]
+async fn view_page_command_mode_supports_syntax_and_navigation() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"fn main() {}\n", Some("main.rs"), Some("text/plain"), None)
+        .await
+        .expect("code must store");
+    let app = common::app(store);
+    let request = common::request("GET", &format!("/view/{}", text.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(page.contains("<kbd>:set syntax &lt;language&gt;</kbd>"));
+    assert!(page.contains("Set the syntax highlighter"));
+    assert!(page.contains("<kbd>:new</kbd>"));
+    assert!(page.contains("<kbd>:pastes</kbd>"));
+    assert!(page.contains("<kbd>:raw</kbd>"));
+    assert!(page.contains("Open the raw paste"));
+    assert!(
+        page.contains("url.searchParams.set('syntax'")
+            && page.contains("command === 'pastes'")
+            && page.contains("command === 'raw'"),
+        "the command handler must implement syntax and navigation commands: {page}"
+    );
+}
+
+#[tokio::test]
+async fn view_page_command_mode_has_a_hidden_bar_and_help() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"view text", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+    let request = common::request("GET", &format!("/view/{}", text.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(
+        page.contains("<div class=\"command-bar\" id=\"command-bar\" hidden>"),
+        "the page must render a hidden command bar: {page}"
+    );
+    assert!(page.contains("id=\"command-input\""));
+    assert!(page.contains("id=\"command-status\""));
+    assert!(page.contains("Open command mode"));
+    assert!(page.contains("<kbd>:set number</kbd>"));
+    assert!(page.contains("Show line numbers"));
+    assert!(page.contains("<kbd>:set nonumber</kbd>"));
+    assert!(page.contains("Hide line numbers"));
+    assert!(page.contains("<kbd>:set wrap</kbd>"));
+    assert!(page.contains("Wrap long lines"));
+    assert!(page.contains("<kbd>:set nowrap</kbd>"));
+    assert!(page.contains("Do not wrap long lines"));
+    assert!(
+        page.contains("commandForm.addEventListener('submit'")
+            && page.contains("runCommand(commandInput.value)")
+            && page.contains("history.replaceState"),
+        "the page must wire the command mode actions: {page}"
+    );
+}
+
+#[tokio::test]
+async fn view_query_wrap_sets_the_pre_class() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let stored = store
+        .store_text(b"one long line", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+
+    let request = common::request("GET", &format!("/view/{}", stored.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html_text(&body).contains("<pre>one long line</pre>"));
+
+    let request = common::request(
+        "GET",
+        &format!("/view/{}?wrap=on", stored.id),
+        &[],
+        Vec::new(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html_text(&body).contains("<pre class=\"wrap\">one long line</pre>"),
+        "wrap=on must add the wrap class"
+    );
+
+    let request = common::request(
+        "GET",
+        &format!("/view/{}?line_numbers=on&wrap=off", stored.id),
+        &[],
+        Vec::new(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+    assert!(
+        page.contains("<pre class=\"numbered nowrap\">"),
+        "wrap=off must keep the nowrap class with line numbers: {page}"
+    );
+}
+
+#[tokio::test]
+async fn view_page_offers_action_shortcuts() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"view text", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+    let request = common::request("GET", &format!("/view/{}", text.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(page.contains("Copy the paste content"));
+    assert!(page.contains("Copy the paste link"));
+    assert!(page.contains("Open or close the metadata panel"));
+    assert!(page.contains("Open the raw paste"));
+    assert!(
+        !page.contains("Open the selected paste"),
+        "the view help must not list list-page shortcuts: {page}"
+    );
+}
+
+#[tokio::test]
+async fn new_paste_page_autofocuses_the_text_area() {
+    let fake = FakeS3::start().await;
+    let app = common::app(fake.store().await);
+    let request = common::request("GET", "/", &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    let start = page
+        .find("<textarea")
+        .expect("the page must render a text area");
+    let end = start + page[start..].find('>').expect("the text area must close");
+    let tag = &page[start..end];
+    assert!(
+        tag.split_ascii_whitespace().any(|part| part == "autofocus"),
+        "the text area must take focus on load: {tag}"
+    );
+}
+
+#[tokio::test]
 async fn index_page_paste_selects_a_clipboard_file_for_upload() {
     let fake = FakeS3::start().await;
     let app = common::app(fake.store().await);
@@ -1392,6 +1654,89 @@ async fn list_page_prepopulates_the_configured_default_window() {
 }
 
 #[tokio::test]
+async fn diff_page_renders_added_removed_and_escaped_lines() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let old = store
+        .store_text(b"same\nold\n<script>alert(1)</script>\n", None, None, None)
+        .await
+        .expect("old text must store");
+    let new = store
+        .store_text(b"same\nnew\n<script>alert(1)</script>\n", None, None, None)
+        .await
+        .expect("new text must store");
+    let app = common::app(store);
+
+    let request = common::request(
+        "GET",
+        &format!("/diff?a={}&b={}", old.id, new.id),
+        &[],
+        Vec::new(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+    assert!(
+        page.contains("diff-same"),
+        "unchanged lines must render: {page}"
+    );
+    assert!(
+        page.contains("diff-delete"),
+        "removed lines must render: {page}"
+    );
+    assert!(page.contains("diff-add"), "added lines must render: {page}");
+    assert!(
+        page.contains("- old"),
+        "the removed line must have a marker: {page}"
+    );
+    assert!(
+        page.contains("+ new"),
+        "the added line must have a marker: {page}"
+    );
+    assert!(page.contains("1 added") && page.contains("1 removed"));
+    assert!(
+        page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "diff lines must be HTML-escaped: {page}"
+    );
+    assert!(!page.contains("<script>alert(1)</script>"));
+}
+
+#[tokio::test]
+async fn diff_page_rejects_missing_and_non_text_pastes() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"text\n", None, None, None)
+        .await
+        .expect("text must store");
+    let png = store
+        .store_text(
+            b"\x89PNG\r\n\x1a\nfake-body",
+            Some("pic.png"),
+            Some("image/png"),
+            None,
+        )
+        .await
+        .expect("png must store");
+    let app = common::app(store);
+
+    let request = common::request("GET", "/diff", &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html_text(&body).contains("a and b"));
+
+    let request = common::request(
+        "GET",
+        &format!("/diff?a={}&b={}", text.id, png.id),
+        &[],
+        Vec::new(),
+    );
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(html_text(&body).contains("text"));
+}
+
+#[tokio::test]
 async fn view_page_renders_text_escaped_and_images_inline() {
     let fake = FakeS3::start().await;
     let store = fake.store().await;
@@ -2362,7 +2707,10 @@ async fn view_query_links_keep_display_parameters() {
 
     let request = common::request(
         "GET",
-        &format!("/view/{}?line_numbers=1&syntax=rust&unused=1", stored.id),
+        &format!(
+            "/view/{}?line_numbers=1&syntax=rust&wrap=off&unused=1",
+            stored.id
+        ),
         &[],
         Vec::new(),
     );
@@ -2370,7 +2718,7 @@ async fn view_query_links_keep_display_parameters() {
     assert_eq!(status, StatusCode::OK);
     let page = html_text(&body);
     let raw = format!(
-        "href=\"/raw/{}?line_numbers=on&amp;syntax=rust\"",
+        "href=\"/raw/{}?line_numbers=on&amp;syntax=rust&amp;wrap=off\"",
         stored.id
     );
     assert!(
@@ -2378,7 +2726,7 @@ async fn view_query_links_keep_display_parameters() {
         "the raw link must keep the display parameters: {page}"
     );
     let copy = format!(
-        "data-copy=\"/view/{}?line_numbers=on&amp;syntax=rust\"",
+        "data-copy=\"/view/{}?line_numbers=on&amp;syntax=rust&amp;wrap=off\"",
         stored.id
     );
     assert!(

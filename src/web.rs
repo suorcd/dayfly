@@ -125,6 +125,8 @@ th:nth-child(4){text-align:center}
 .copy-content{position:absolute;top:.5rem;right:.5rem}
 pre.numbered{counter-reset:line;white-space:pre;overflow-x:auto}
 pre.syntax{white-space:pre;overflow-x:auto}
+.content-box pre.wrap{white-space:pre-wrap;word-wrap:break-word}
+.content-box pre.nowrap{white-space:pre;word-wrap:normal;overflow-x:auto}
 pre.numbered .line{counter-increment:line}
 pre.numbered .ln{user-select:none}
 pre.numbered .ln::before{content:counter(line);display:inline-block;min-width:3ch;margin-right:1ch;text-align:right;opacity:.5}
@@ -188,10 +190,37 @@ button{font-size:1rem;padding:.35rem .8rem;cursor:pointer;background:rgba(19,62,
 button:hover{box-shadow:0 0 10px rgba(10,189,198,.4)}
 pre,code{font-family:"Source Code Pro",Hack,ui-monospace,Menlo,Consolas,monospace;background:#133e7c;border:1px dashed #0abdc6;border-radius:4px}
 pre{white-space:pre-wrap;word-wrap:break-word;padding:1rem;overflow-x:auto}
+.diff-line{display:block;padding:0 .4rem;white-space:pre-wrap;word-wrap:break-word}
+.diff-add{background:rgba(46,204,113,.16);color:#7ee787}
+.diff-delete{background:rgba(255,107,107,.16);color:#ff8a8a}
+.diff-same{color:#e3e8fc}
 pre.curl-hint{white-space:pre;word-wrap:normal;background:#091833}
 img{max-width:100%;height:auto;border:1px dashed #0abdc6;border-radius:8px}
 footer{text-align:center;font-size:.85rem;margin-top:2rem;padding-top:1rem;border-top:1px dashed #0abdc6;color:#e3e8fc;opacity:.8}
 .muted{opacity:.7} .expired{color:#ff6b6b}
+.shortcut-help{position:fixed;top:1rem;right:1rem;z-index:20;width:min(23rem,calc(100vw - 2rem));max-height:calc(100vh - 2rem);overflow:auto;padding:1rem 1.25rem;background:#091833;border:1px dashed #0abdc6;border-radius:8px;box-shadow:0 0 24px rgba(10,189,198,.35)}
+.shortcut-help[hidden]{display:none}
+.shortcut-help h2{margin-top:0}
+.shortcut-help h3{font-size:1rem;color:#0abdc6;margin:1rem 0 .35rem}
+.shortcut-help dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem .75rem;margin:0}
+.shortcut-help dt{margin:0;white-space:nowrap}
+.shortcut-help dd{margin:0}
+.shortcut-help-close{position:absolute;top:.75rem;right:.75rem;font-size:.85rem;padding:.15rem .5rem}
+.shortcut-help-open{font-size:.95rem;padding:.25rem .5rem;background:none;border:1px dashed transparent;border-radius:4px;color:#e3e8fc}
+.shortcut-help-open:hover{border-color:#0abdc6;box-shadow:0 0 10px rgba(10,189,198,.35)}
+kbd{font-family:inherit;font-size:.85rem;padding:.05rem .35rem;border:1px solid #0abdc6;border-radius:4px;background:rgba(19,62,124,.5)}
+tr.paste-row.selected td{background:rgba(10,189,198,.18);border-color:#ea00d9}
+.command-bar,.find-bar{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);z-index:30;width:min(40rem,calc(100vw - 2rem));padding:.5rem .75rem;background:#091833;border:1px dashed #0abdc6;border-radius:6px;box-shadow:0 0 18px rgba(10,189,198,.35)}
+.command-bar[hidden],.find-bar[hidden]{display:none}
+.command-bar form,.find-bar form{display:flex;align-items:center;gap:.35rem;background:none;border:0;border-radius:0;padding:0;margin:0;backdrop-filter:none}
+.command-bar label,.find-bar label{color:#0abdc6;font-weight:bold}
+.command-bar input,.find-bar input{flex:1;min-width:0}
+.command-status{margin:.35rem 0 0;color:#ffb86c;font-size:.9rem}
+.command-status[hidden]{display:none}
+.find-bar button{padding:.15rem .5rem;font-size:.85rem}
+.find-status{color:#0abdc6;font-size:.85rem;white-space:nowrap}
+::highlight(dayfly-find){background:rgba(10,189,198,.35)}
+::highlight(dayfly-find-current){background:#ea00d9;color:#091833}
 @media (max-width:768px){body{padding:12px} header{flex-direction:column} nav{flex-direction:column;align-items:flex-start;gap:.5rem} nav a{font-size:.9rem}}
 "#;
 
@@ -358,6 +387,607 @@ const DROPZONE_SCRIPT: &str = r#"<script>
 })();
 </script>"#;
 
+/// Keyboard shortcuts shared by every server-rendered page.
+///
+/// The script ignores keys that start in a text field, so typing in a
+/// form or a search box keeps the normal browser behavior. The help
+/// pane and the header help button stay hidden until the script runs.
+const SHORTCUTS_SCRIPT: &str = r#"<script>
+(() => {
+  const help = document.getElementById('shortcut-help');
+  const openButton = document.getElementById('shortcut-help-open');
+  const closeButton = document.getElementById('shortcut-help-close');
+  const commandBar = document.getElementById('command-bar');
+  const commandForm = document.getElementById('command-form');
+  const commandInput = document.getElementById('command-input');
+  const commandStatus = document.getElementById('command-status');
+  const findBar = document.getElementById('find-bar');
+  const findForm = document.getElementById('find-form');
+  const findInput = document.getElementById('find-input');
+  const findStatus = document.getElementById('find-status');
+  const findPrev = document.getElementById('find-prev');
+  const findNext = document.getElementById('find-next');
+  const findClose = document.getElementById('find-close');
+  if (!help || !openButton || !closeButton || !commandBar || !commandForm || !commandInput || !commandStatus) return;
+  if (!findBar || !findForm || !findInput || !findStatus || !findPrev || !findNext || !findClose) return;
+
+  const rows = Array.from(document.querySelectorAll('tr.paste-row'));
+  const search = document.querySelector('input[name="q"]');
+  const form = document.querySelector('form[action="/ui/create"]');
+  const copyContent = document.querySelector('.copy-content');
+  const copyLink = document.querySelector('.copy-link');
+  const metadataToggle = document.getElementById('metadata-toggle');
+  const rawLink = document.querySelector('a.button[href^="/raw/"]');
+  const listPage = rows.length > 0 || Boolean(search);
+  const viewPage = Boolean(copyLink || copyContent || metadataToggle);
+  const textPre = () => document.querySelector('.content-box pre');
+  const hasCssHighlights = Boolean(window.CSS && window.CSS.highlights && typeof Highlight === 'function');
+  let selectedRow = -1;
+  let pendingG = false;
+  let pendingTimer = 0;
+  let helpReturnFocus = null;
+  let commandReturnFocus = null;
+  let findReturnFocus = null;
+  let findQuery = '';
+  let findRanges = [];
+  let findIndex = -1;
+  let findTruncated = false;
+  let findUsedSelection = false;
+
+  openButton.hidden = false;
+
+  const inTextField = (target) => {
+    if (!(target instanceof Element)) return false;
+    if (target.isContentEditable) return true;
+    if (target.closest('textarea, select, [contenteditable]')) return true;
+    const input = target.closest('input');
+    if (!input) return false;
+    const type = (input.getAttribute('type') || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'file', 'button', 'submit', 'reset', 'range', 'color'].includes(type);
+  };
+
+  const isInteractive = (target) => {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest('a, button, summary, input, textarea, select, [contenteditable]'));
+  };
+
+  const setHelpOpen = (open) => {
+    help.hidden = !open;
+    openButton.setAttribute('aria-expanded', String(open));
+    if (open) {
+      helpReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      closeButton.focus();
+    } else {
+      if (help.contains(document.activeElement)) {
+        if (helpReturnFocus && document.contains(helpReturnFocus)) {
+          helpReturnFocus.focus();
+        } else {
+          openButton.focus();
+        }
+      }
+      helpReturnFocus = null;
+    }
+  };
+
+  openButton.addEventListener('click', () => setHelpOpen(help.hidden));
+  closeButton.addEventListener('click', () => setHelpOpen(false));
+
+  const setCommandOpen = (open) => {
+    if (open) {
+      commandReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      commandStatus.hidden = true;
+      commandStatus.textContent = '';
+      commandInput.value = '';
+      commandBar.hidden = false;
+      commandInput.focus();
+    } else {
+      commandBar.hidden = true;
+      commandStatus.hidden = true;
+      commandStatus.textContent = '';
+      commandInput.value = '';
+      if (commandReturnFocus && document.contains(commandReturnFocus)) {
+        commandReturnFocus.focus();
+      }
+      commandReturnFocus = null;
+    }
+  };
+
+  const showCommandError = (message) => {
+    commandStatus.textContent = message;
+    commandStatus.hidden = false;
+  };
+
+  const updateViewParam = (name, value) => {
+    if (copyLink) {
+      const target = new URL(copyLink.dataset.copy, window.location.origin);
+      target.searchParams.set(name, value);
+      copyLink.dataset.copy = target.pathname + target.search;
+    }
+    if (rawLink) {
+      const target = new URL(rawLink.getAttribute('href'), window.location.origin);
+      target.searchParams.set(name, value);
+      rawLink.setAttribute('href', target.pathname + target.search);
+    }
+  };
+
+  const runCommand = (raw) => {
+    const trimmed = raw.trim();
+    const text = trimmed.toLowerCase();
+    if (!text) {
+      setCommandOpen(false);
+      return;
+    }
+    const parts = trimmed.split(/\s+/);
+    const command = parts[0].toLowerCase();
+    if (parts.length === 1) {
+      if (command === 'help') {
+        setCommandOpen(false);
+        setHelpOpen(true);
+        return;
+      }
+      if (command === 'new') {
+        window.location.href = '/';
+        return;
+      }
+      if (command === 'pastes') {
+        window.location.href = '/pastes';
+        return;
+      }
+      if (command === 'api') {
+        window.location.href = '/.well-known/dayfly.json';
+        return;
+      }
+      if (command === 'raw') {
+        if (!rawLink) {
+          showCommandError('No raw link on this page.');
+          return;
+        }
+        window.location.href = rawLink.href;
+        return;
+      }
+    }
+    if (command === 'set' && parts.length === 3 && parts[1].toLowerCase() === 'syntax') {
+      const pre = document.querySelector('.content-box pre');
+      if (!pre) {
+        showCommandError('No text preview on this page.');
+        return;
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.set('syntax', parts[2]);
+      window.location.assign(url.href);
+      return;
+    }
+    if (command !== 'set' || parts.length !== 2) {
+      showCommandError('Unknown command: ' + text);
+      return;
+    }
+    const name = parts[1].toLowerCase();
+    if (name === 'number' || name === 'nonumber') {
+      const pre = document.querySelector('.content-box pre');
+      if (!pre) {
+        showCommandError('No text preview on this page.');
+        return;
+      }
+      const want = name === 'number';
+      if (pre.classList.contains('numbered') === want) {
+        setCommandOpen(false);
+        return;
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.set('line_numbers', want ? 'on' : 'off');
+      window.location.assign(url.href);
+      return;
+    }
+    if (name === 'wrap' || name === 'nowrap') {
+      const pre = document.querySelector('.content-box pre');
+      if (!pre) {
+        showCommandError('No text preview on this page.');
+        return;
+      }
+      const wrap = name === 'wrap';
+      pre.classList.toggle('wrap', wrap);
+      pre.classList.toggle('nowrap', !wrap);
+      const url = new URL(window.location.href);
+      url.searchParams.set('wrap', wrap ? 'on' : 'off');
+      window.history.replaceState(null, '', url.href);
+      updateViewParam('wrap', wrap ? 'on' : 'off');
+      setCommandOpen(false);
+      return;
+    }
+    showCommandError('Unknown command: ' + text);
+  };
+
+  commandForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    runCommand(commandInput.value);
+  });
+  commandInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setCommandOpen(false);
+    }
+  });
+
+  const clearFindHighlights = () => {
+    if (hasCssHighlights) {
+      CSS.highlights.delete('dayfly-find');
+      CSS.highlights.delete('dayfly-find-current');
+    } else if (findUsedSelection && window.getSelection) {
+      window.getSelection().removeAllRanges();
+      findUsedSelection = false;
+    }
+  };
+
+  const applyFindHighlights = () => {
+    if (hasCssHighlights) {
+      if (findRanges.length === 0) {
+        clearFindHighlights();
+        return;
+      }
+      CSS.highlights.set('dayfly-find', new Highlight(...findRanges));
+      if (findIndex >= 0 && findRanges[findIndex]) {
+        CSS.highlights.set('dayfly-find-current', new Highlight(findRanges[findIndex]));
+      } else {
+        CSS.highlights.delete('dayfly-find-current');
+      }
+      return;
+    }
+    if (!window.getSelection) return;
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    findUsedSelection = false;
+    if (findIndex >= 0 && findRanges[findIndex]) {
+      selection.addRange(findRanges[findIndex].cloneRange());
+      findUsedSelection = true;
+    }
+  };
+
+  const updateFindStatus = () => {
+    if (!findInput.value) {
+      findStatus.textContent = '';
+      return;
+    }
+    if (!findRanges.length) {
+      findStatus.textContent = 'No matches';
+      return;
+    }
+    const suffix = findTruncated ? '+' : '';
+    findStatus.textContent = (findIndex + 1) + ' of ' + findRanges.length + suffix;
+  };
+
+  const scrollToFindMatch = () => {
+    if (findIndex < 0 || !findRanges[findIndex]) return;
+    const range = findRanges[findIndex];
+    const node = range.startContainer;
+    const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    if (element && typeof element.scrollIntoView === 'function') {
+      element.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
+  };
+
+  const buildFindRanges = (pre, query) => {
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let text = '';
+    let node = walker.nextNode();
+    while (node) {
+      const value = node.nodeValue || '';
+      if (value.length > 0) {
+        nodes.push({ node, start: text.length, end: text.length + value.length });
+        text += value;
+      }
+      node = walker.nextNode();
+    }
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(escaped, 'gi');
+    const ranges = [];
+    let match = pattern.exec(text);
+    while (match && ranges.length < 500) {
+      const start = match.index;
+      const end = start + match[0].length;
+      let startNode = null;
+      let startOffset = 0;
+      let endNode = null;
+      let endOffset = 0;
+      for (const item of nodes) {
+        if (!startNode && start >= item.start && start < item.end) {
+          startNode = item.node;
+          startOffset = start - item.start;
+        }
+        if (end > item.start && end <= item.end) {
+          endNode = item.node;
+          endOffset = end - item.start;
+          break;
+        }
+      }
+      if (startNode && endNode) {
+        const range = document.createRange();
+        range.setStart(startNode, startOffset);
+        range.setEnd(endNode, endOffset);
+        ranges.push(range);
+      }
+      if (match[0].length === 0) pattern.lastIndex += 1;
+      match = pattern.exec(text);
+    }
+    return { ranges, truncated: Boolean(match) };
+  };
+
+  const runFind = (query) => {
+    const pre = textPre();
+    findQuery = query;
+    findRanges = [];
+    findIndex = -1;
+    findTruncated = false;
+    if (pre && query) {
+      const result = buildFindRanges(pre, query);
+      findRanges = result.ranges;
+      findTruncated = result.truncated;
+      if (findRanges.length) findIndex = 0;
+    }
+    applyFindHighlights();
+    updateFindStatus();
+    scrollToFindMatch();
+  };
+
+  const stepFind = (delta) => {
+    if (!findRanges.length) return;
+    findIndex = (findIndex + delta + findRanges.length) % findRanges.length;
+    applyFindHighlights();
+    updateFindStatus();
+    scrollToFindMatch();
+  };
+
+  const repeatFind = (delta) => {
+    if (!findQuery) return false;
+    if (!findRanges.length) {
+      runFind(findQuery);
+      if (delta < 0) stepFind(-1);
+      return true;
+    }
+    stepFind(delta);
+    return true;
+  };
+
+  const setFindOpen = (open) => {
+    if (open) {
+      findReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      findInput.value = '';
+      findQuery = '';
+      findRanges = [];
+      findIndex = -1;
+      findTruncated = false;
+      clearFindHighlights();
+      updateFindStatus();
+      findBar.hidden = false;
+      findInput.focus();
+    } else {
+      findBar.hidden = true;
+      clearFindHighlights();
+      if (findReturnFocus && document.contains(findReturnFocus)) {
+        findReturnFocus.focus();
+      }
+      findReturnFocus = null;
+    }
+  };
+
+  findForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    stepFind(1);
+  });
+  findInput.addEventListener('input', () => runFind(findInput.value));
+  findInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setFindOpen(false);
+    } else if (event.key === 'Enter' && event.shiftKey) {
+      event.preventDefault();
+      stepFind(-1);
+    }
+  });
+  findPrev.addEventListener('click', () => stepFind(-1));
+  findNext.addEventListener('click', () => stepFind(1));
+  findClose.addEventListener('click', () => setFindOpen(false));
+
+  const selectRow = (index) => {
+    if (rows.length === 0) return;
+    const next = Math.max(0, Math.min(rows.length - 1, index));
+    rows.forEach((row, position) => row.classList.toggle('selected', position === next));
+    selectedRow = next;
+    rows[next].scrollIntoView({ block: 'nearest' });
+  };
+
+  const stepRow = (delta) => {
+    if (rows.length === 0) return;
+    if (selectedRow === -1) {
+      selectRow(delta > 0 ? 0 : rows.length - 1);
+    } else {
+      selectRow(selectedRow + delta);
+    }
+  };
+
+  const goTop = () => {
+    if (listPage && rows.length > 0) {
+      selectRow(0);
+    }
+    window.scrollTo(0, 0);
+  };
+
+  const goBottom = () => {
+    if (listPage && rows.length > 0) {
+      selectRow(rows.length - 1);
+    } else {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    }
+  };
+
+  const clearPending = () => {
+    pendingG = false;
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer);
+      pendingTimer = 0;
+    }
+  };
+
+  const startPending = () => {
+    clearPending();
+    pendingG = true;
+    pendingTimer = window.setTimeout(clearPending, 1500);
+  };
+
+  document.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented || event.isComposing) return;
+
+    // Ctrl+Enter or Cmd+Enter submits the new paste form from any field.
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey) {
+      if (!form) return;
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit && submit.disabled) return;
+      event.preventDefault();
+      if (typeof form.requestSubmit === 'function') {
+        form.requestSubmit();
+      } else {
+        form.submit();
+      }
+      return;
+    }
+
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    if (event.key === 'Escape') {
+      if (!findBar.hidden) {
+        event.preventDefault();
+        setFindOpen(false);
+        return;
+      }
+      if (!commandBar.hidden) {
+        event.preventDefault();
+        setCommandOpen(false);
+        return;
+      }
+      if (!help.hidden) {
+        event.preventDefault();
+        setHelpOpen(false);
+        return;
+      }
+      if (pendingG) {
+        event.preventDefault();
+        clearPending();
+      }
+      return;
+    }
+
+    if (inTextField(event.target)) return;
+
+    if (pendingG) {
+      const key = event.key;
+      clearPending();
+      if (key === 'n' || key === 'p' || key === 'a' || key === 'g') {
+        event.preventDefault();
+        if (key === 'n') window.location.href = '/';
+        else if (key === 'p') window.location.href = '/pastes';
+        else if (key === 'a') window.location.href = '/.well-known/dayfly.json';
+        else goTop();
+      }
+      return;
+    }
+
+    if (event.key === '?') {
+      event.preventDefault();
+      setHelpOpen(help.hidden);
+      return;
+    }
+
+    if (!help.hidden) return;
+
+    if (event.key === ':') {
+      event.preventDefault();
+      setCommandOpen(true);
+      return;
+    }
+
+    if ((event.key === 'n' || event.key === 'N') && findQuery) {
+      event.preventDefault();
+      repeatFind(event.key === 'n' ? 1 : -1);
+      return;
+    }
+
+    if (event.key === 'g') {
+      event.preventDefault();
+      startPending();
+      return;
+    }
+
+    if (event.key === 'G') {
+      event.preventDefault();
+      goBottom();
+      return;
+    }
+
+    if (event.key === 'j' || event.key === 'k') {
+      event.preventDefault();
+      const delta = event.key === 'j' ? 1 : -1;
+      if (listPage) {
+        stepRow(delta);
+      } else {
+        window.scrollBy(0, delta * 80);
+      }
+      return;
+    }
+
+    if (event.key === '/') {
+      if (search) {
+        event.preventDefault();
+        search.focus();
+        if (typeof search.select === 'function') search.select();
+        return;
+      }
+      if (textPre()) {
+        event.preventDefault();
+        setFindOpen(true);
+      }
+      return;
+    }
+
+    if (event.key === 'Enter' && listPage) {
+      if (isInteractive(event.target)) return;
+      if (selectedRow >= 0 && rows[selectedRow]) {
+        const link = rows[selectedRow].querySelector('a[href^="/view/"]');
+        if (link) {
+          event.preventDefault();
+          link.click();
+        }
+      }
+      return;
+    }
+
+    if (event.key === 'c' && viewPage && copyContent) {
+      event.preventDefault();
+      copyContent.click();
+      return;
+    }
+
+    if (event.key === 'y' && viewPage && copyLink) {
+      event.preventDefault();
+      copyLink.click();
+      return;
+    }
+
+    if (event.key === 'm' && metadataToggle) {
+      event.preventDefault();
+      metadataToggle.click();
+      return;
+    }
+
+    if (event.key === 'r' && rawLink) {
+      event.preventDefault();
+      rawLink.click();
+    }
+  });
+})();
+</script>"#;
+
 /// Nav items in display order: `(href, label)`.
 const NAV_ITEMS: [(&str, &str); 3] = [
     ("/", "new paste"),
@@ -418,6 +1048,105 @@ const COPY_LINK_SCRIPT: &str = r#"<script>
 })();
 </script>"#;
 
+/// Which page-specific shortcut group the help pane shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageKind {
+    Other,
+    NewPaste,
+    List,
+    View,
+}
+
+fn motion_shortcuts() -> &'static str {
+    r#"<section><h3>Page motions</h3><dl>
+<dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Scroll down or up</dd>
+<dt><kbd>g</kbd> <kbd>g</kbd></dt><dd>Go to the top</dd>
+<dt><kbd>G</kbd></dt><dd>Go to the bottom</dd>
+</dl></section>"#
+}
+
+/// Build the hidden keyboard shortcut help pane for one page.
+fn shortcut_help(kind: PageKind, body: &str) -> String {
+    let mut sections = String::from(
+        r#"<section><h3>Global</h3><dl>
+<dt><kbd>?</kbd></dt><dd>Show or close this help pane</dd>
+<dt><kbd>:</kbd></dt><dd>Open command mode</dd>
+<dt><kbd>g</kbd> <kbd>n</kbd></dt><dd>Open the new paste page</dd>
+<dt><kbd>g</kbd> <kbd>p</kbd></dt><dd>Open the current pastes page</dd>
+<dt><kbd>g</kbd> <kbd>a</kbd></dt><dd>Open the API description</dd>
+<dt><kbd>Esc</kbd></dt><dd>Close this pane or clear a pending key</dd>
+</dl></section>"#,
+    );
+    match kind {
+        PageKind::NewPaste => {
+            sections.push_str(
+                r#"<section><h3>New paste</h3><dl>
+<dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd> or <kbd>Cmd</kbd>+<kbd>Enter</kbd></dt><dd>Create the paste</dd>
+</dl></section>"#,
+            );
+            sections.push_str(motion_shortcuts());
+        }
+        PageKind::List => {
+            sections.push_str(
+                r#"<section><h3>Current pastes</h3><dl>
+<dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Select the next or previous paste</dd>
+<dt><kbd>g</kbd> <kbd>g</kbd> / <kbd>G</kbd></dt><dd>Select the first or last paste</dd>
+<dt><kbd>Enter</kbd></dt><dd>Open the selected paste</dd>
+<dt><kbd>/</kbd></dt><dd>Focus the search field</dd>
+</dl></section>"#,
+            );
+        }
+        PageKind::View => {
+            sections.push_str("<section><h3>View</h3><dl>");
+            if body.contains("class=\"copy-content\"") {
+                sections.push_str("<dt><kbd>c</kbd></dt><dd>Copy the paste content</dd>");
+            }
+            sections.push_str(
+                "<dt><kbd>y</kbd></dt><dd>Copy the paste link</dd>\
+                 <dt><kbd>m</kbd></dt><dd>Open or close the metadata panel</dd>\
+                 <dt><kbd>r</kbd></dt><dd>Open the raw paste</dd>",
+            );
+            if body.contains("<pre") {
+                sections.push_str(
+                    "<dt><kbd>/</kbd></dt><dd>Find in the paste</dd>\
+                     <dt><kbd>n</kbd> / <kbd>N</kbd></dt><dd>Go to the next or previous match</dd>",
+                );
+            }
+            sections.push_str("</dl></section>");
+            sections.push_str(motion_shortcuts());
+        }
+        PageKind::Other => {
+            sections.push_str(motion_shortcuts());
+        }
+    }
+    let mut commands = String::from(
+        r#"<section><h3>Commands</h3><dl>
+<dt><kbd>:help</kbd></dt><dd>Show or close this help pane</dd>
+<dt><kbd>:new</kbd></dt><dd>Open the new paste page</dd>
+<dt><kbd>:pastes</kbd></dt><dd>Open the current pastes page</dd>
+<dt><kbd>:api</kbd></dt><dd>Open the API description</dd>"#,
+    );
+    if kind == PageKind::View {
+        commands.push_str("<dt><kbd>:raw</kbd></dt><dd>Open the raw paste</dd>");
+    }
+    if kind == PageKind::View && body.contains("<pre") {
+        commands.push_str(
+            "<dt><kbd>:set number</kbd></dt><dd>Show line numbers</dd>\
+             <dt><kbd>:set nonumber</kbd></dt><dd>Hide line numbers</dd>\
+             <dt><kbd>:set wrap</kbd></dt><dd>Wrap long lines</dd>\
+             <dt><kbd>:set nowrap</kbd></dt><dd>Do not wrap long lines</dd>\
+             <dt><kbd>:set syntax &lt;language&gt;</kbd></dt><dd>Set the syntax highlighter</dd>",
+        );
+    }
+    commands.push_str("</dl></section>");
+    sections.push_str(&commands);
+    format!(
+        "<aside id=\"shortcut-help\" class=\"shortcut-help\" aria-labelledby=\"shortcut-help-title\" hidden>\
+         <button type=\"button\" id=\"shortcut-help-close\" class=\"shortcut-help-close\" aria-label=\"Close keyboard shortcuts\">Close</button>\
+         <h2 id=\"shortcut-help-title\">Keyboard shortcuts</h2>{sections}</aside>"
+    )
+}
+
 /// Build one page. `active` names the nav href for the current page, and
 /// `show_heading` controls the `<h1>`. Pages that repeat a nav label keep
 /// the heading off.
@@ -430,6 +1159,7 @@ fn page(
     title: &str,
     active: Option<&str>,
     show_heading: bool,
+    kind: PageKind,
     body: &str,
 ) -> Response {
     let title = html_escape(title);
@@ -442,9 +1172,23 @@ fn page(
     } else {
         String::new()
     };
+    let help = shortcut_help(kind, body);
     let footer = footer.render();
+    let command_bar = "<div class=\"command-bar\" id=\"command-bar\" hidden>\
+         <form id=\"command-form\"><label for=\"command-input\">:</label>\
+         <input type=\"text\" id=\"command-input\" name=\"command\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Command\">\
+         </form><p class=\"command-status\" id=\"command-status\" aria-live=\"polite\" hidden></p>\
+         </div>";
+    let find_bar = "<div class=\"find-bar\" id=\"find-bar\" hidden>\
+         <form id=\"find-form\" autocomplete=\"off\"><label for=\"find-input\">/</label>\
+         <input type=\"text\" id=\"find-input\" name=\"find\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Find in the paste\">\
+         <span class=\"find-status\" id=\"find-status\" aria-live=\"polite\"></span>\
+         <button type=\"button\" id=\"find-prev\" aria-label=\"Previous match\">Prev</button>\
+         <button type=\"button\" id=\"find-next\" aria-label=\"Next match\">Next</button>\
+         <button type=\"button\" id=\"find-close\" aria-label=\"Close find bar\">Close</button>\
+         </form></div>";
     let mut response = Html(format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title} — dayfly</title>\n<style>{CSS}</style>\n</head>\n<body>\n<header><nav><span class=\"prompt\">~/dayfly $</span>{nav}</nav></header>\n{heading}{body}\n<footer>{footer}</footer>\n</body>\n</html>\n"
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title} — dayfly</title>\n<style>{CSS}</style>\n</head>\n<body>\n<header><nav><span class=\"prompt\">~/dayfly $</span>{nav}<button type=\"button\" id=\"shortcut-help-open\" class=\"shortcut-help-open\" aria-controls=\"shortcut-help\" aria-expanded=\"false\" hidden>?</button></nav></header>\n{heading}{body}\n{command_bar}\n{find_bar}\n{help}\n{SHORTCUTS_SCRIPT}\n<footer>{footer}</footer>\n</body>\n</html>\n"
     ))
     .into_response();
     response
@@ -534,7 +1278,7 @@ pub(crate) fn not_found_page(footer: &Footer, path: &str) -> Response {
          <a class=\"button\" href=\"/\">cd /</a>\
          </div>"
     );
-    page(footer, "Not found", None, false, &body)
+    page(footer, "Not found", None, false, PageKind::Other, &body)
 }
 
 /// A styled 405 page for a path that does not accept the method.
@@ -544,6 +1288,7 @@ pub(crate) fn method_not_allowed_page(footer: &Footer, path: &str) -> Response {
         "Method not allowed",
         None,
         true,
+        PageKind::Other,
         &format!(
             "<p>This method is not allowed for <code>{}</code>.</p>\
              <p><a href=\"/\">Back</a></p>",
@@ -788,7 +1533,7 @@ async fn index_handler(
     let max_file_human = human_size(max_file_bytes);
     let mut body = format!(
         r#"<form method="post" action="/ui/create" enctype="multipart/form-data" data-max-file-bytes="{max_file_bytes}">
-<p><label>Text<br><textarea name="text" id="text"></textarea></label></p>
+<p><label>Text<br><textarea name="text" id="text" autofocus></textarea></label></p>
 <div class="optional-bar">
 <p><label>Keep for <select name="ttl_days">{}</select></label> <span class="hint" title="The selector uses whole days. API clients can send a sub-day TTL with X-TTL. Expiry is checked on read; the bucket sweeper is day-rounded. The bucket itself is private; only this binary talks to Garage.">i</span></p>
 <input type="checkbox" id="optional-toggle" class="optional-toggle">
@@ -820,7 +1565,15 @@ async fn index_handler(
     if let Some(base) = public_base(&headers, &store.config, peer_trusted) {
         body.push_str(&curl_hint(&base, store.config.http_bearer_token.is_some()));
     }
-    page(&footer, "New paste", Some("/"), false, &body).into_response()
+    page(
+        &footer,
+        "New paste",
+        Some("/"),
+        false,
+        PageKind::NewPaste,
+        &body,
+    )
+    .into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -886,6 +1639,7 @@ fn error_page(footer: &Footer, e: StoreError) -> Response {
             "Error",
             None,
             true,
+            PageKind::Other,
             &format!("<p>{}</p><p><a href=\"/\">Back</a></p>", html_escape(&msg)),
         ),
     )
@@ -901,6 +1655,7 @@ fn unauthorized_page(footer: &Footer, message: &str) -> Response {
             "Unauthorized",
             None,
             true,
+            PageKind::Other,
             &format!(
                 "<p>{}</p><p><a href=\"/\">Back</a></p>",
                 html_escape(message)
@@ -919,6 +1674,7 @@ fn bad_request_page(footer: &Footer, message: &str) -> Response {
             "Error",
             None,
             true,
+            PageKind::Other,
             &format!(
                 "<p>{}</p><p><a href=\"/\">Back</a></p>",
                 html_escape(message)
@@ -962,7 +1718,7 @@ fn created_response(stored: &StoredPaste, store: &Store, footer: &Footer) -> Res
          <input type=\"hidden\" name=\"paste_token\" value=\"{token}\">\
          <button type=\"submit\">Delete this paste</button></form>"
     );
-    page(footer, "Paste created", None, true, &body)
+    page(footer, "Paste created", None, true, PageKind::Other, &body)
 }
 
 /// Reject an obviously oversized multipart request from its Content-Length
@@ -1668,6 +2424,7 @@ async fn list_handler(
                 "Listing turned off",
                 Some("/pastes"),
                 true,
+                PageKind::Other,
                 &format!("<p>{}</p>", html_escape(LISTING_DISABLED_MESSAGE)),
             ),
         )
@@ -1867,7 +2624,7 @@ async fn list_handler(
             .unwrap_or_else(|| "—".to_string());
         let (size_value, size_unit) = human_size_parts(item.size);
         rows.push_str(&format!(
-            "<tr><td>{link_cell}</td><td>{title_cell}</td>\
+            "<tr class=\"paste-row\"><td>{link_cell}</td><td>{title_cell}</td>\
              {filename}<td><span class=\"content-type-cell\" title=\"{content_type}\">{content_type}</span></td>\
              <td class=\"size-cell\"><span class=\"size-number\">{size_value}</span><span class=\"size-unit\">{size_unit}</span></td>\
              <td>{}</td><td>{}</td>\
@@ -1886,6 +2643,7 @@ async fn list_handler(
         "Current pastes",
         Some("/pastes"),
         false,
+        PageKind::List,
         &format!(
             r#"<div class="list-panel"><form method="get" action="/pastes"><p><label>Start <input type="date" name="start" value="{}"></label> <label>End <input type="date" name="end" value="{}"></label> <label>Search <input type="search" name="q" value="{}"></label> <label>Tag <input type="text" name="tag" value="{}"></label> <button type="submit">Show range</button> <span class="hint" title="Dates are UTC. With no dates, the page shows the last {default_days} days, ending today in UTC. Set DAYFLY_LIST_DEFAULT_DAYS to change that. A blank start shows pastes up to the end. A blank end shows pastes from the start. Built from a direct bucket scan (ListObjectsV2 for each date prefix, plus HeadObject per paste). No database. Listing is O(n) in objects scanned and gets slower as the bucket grows — that slowdown is the trigger for adding a database later.">i</span></p></form>
 {token_note}<div class="table-wrap"><table><colgroup><col class="col-link"><col class="col-title"><col class="col-filename"><col class="col-content-type"><col class="col-size"><col class="col-created"><col class="col-ttl"><col class="col-action"></colgroup><thead><tr><th>{link_header}</th><th>Title</th><th>Filename</th><th>Content-Type</th><th>{size_header}</th><th>{created_header}</th><th class="ttl-header" title="days">TTL</th><th>Action</th></tr></thead><tbody>{}</tbody></table></div>{pagination}</div>"#,
@@ -2001,6 +2759,103 @@ async fn ttl_submit_handler(
     }
 }
 
+/// Maximum lines per paste that the diff view compares.
+const MAX_DIFF_LINES: usize = 2_000;
+
+/// Maximum bytes that the diff view reads from each paste.
+const MAX_DIFF_BYTES: u64 = 1_000_000;
+
+/// One kind of line in a text diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffKind {
+    Same,
+    Add,
+    Delete,
+}
+
+/// One line in a text diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiffLine {
+    kind: DiffKind,
+    text: String,
+}
+
+fn split_diff_lines(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if text.ends_with('\n') {
+        lines.pop();
+    }
+    lines
+}
+
+/// Compare two texts line by line with a longest common subsequence table.
+fn diff_text_lines(old: &str, new: &str) -> Result<Vec<DiffLine>, String> {
+    let a = split_diff_lines(old);
+    let b = split_diff_lines(new);
+    if a.len() > MAX_DIFF_LINES || b.len() > MAX_DIFF_LINES {
+        return Err(format!(
+            "diff supports up to {MAX_DIFF_LINES} lines per paste"
+        ));
+    }
+    let n = a.len();
+    let m = b.len();
+    let width = m + 1;
+    let mut lcs = vec![0u32; (n + 1) * width];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let index = i * width + j;
+            lcs[index] = if a[i] == b[j] {
+                lcs[(i + 1) * width + (j + 1)] + 1
+            } else {
+                lcs[(i + 1) * width + j].max(lcs[i * width + (j + 1)])
+            };
+        }
+    }
+    let mut out = Vec::with_capacity(n + m);
+    let mut i = 0;
+    let mut j = 0;
+    while i < n && j < m {
+        if a[i] == b[j] {
+            out.push(DiffLine {
+                kind: DiffKind::Same,
+                text: a[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+        } else if lcs[(i + 1) * width + j] >= lcs[i * width + (j + 1)] {
+            out.push(DiffLine {
+                kind: DiffKind::Delete,
+                text: a[i].to_string(),
+            });
+            i += 1;
+        } else {
+            out.push(DiffLine {
+                kind: DiffKind::Add,
+                text: b[j].to_string(),
+            });
+            j += 1;
+        }
+    }
+    while i < n {
+        out.push(DiffLine {
+            kind: DiffKind::Delete,
+            text: a[i].to_string(),
+        });
+        i += 1;
+    }
+    while j < m {
+        out.push(DiffLine {
+            kind: DiffKind::Add,
+            text: b[j].to_string(),
+        });
+        j += 1;
+    }
+    Ok(out)
+}
+
 /// Whether the view page can show this type as escaped text.
 ///
 /// Markup source (HTML, SVG, XML) is text. The view escapes it, so the
@@ -2029,6 +2884,7 @@ const MAX_NUMBERED_LINES: usize = 5_000;
 struct ViewOptions {
     line_numbers: bool,
     syntax: syntax::Choice,
+    wrap: Option<bool>,
     /// The normalized display query for the Copy link and Raw link.
     link_query: String,
 }
@@ -2084,11 +2940,41 @@ fn parse_view_options(
             ),
         };
 
+    let wrap = match query.get("wrap") {
+        Some(value) => {
+            let parsed = parse_bool_flag(value).ok_or_else(|| {
+                "invalid wrap: expected on, off, 1, 0, true, false, yes, or no".to_string()
+            })?;
+            push_view_query(&mut link_query, "wrap", if parsed { "on" } else { "off" });
+            Some(parsed)
+        }
+        None => None,
+    };
+
     Ok(ViewOptions {
         line_numbers,
         syntax,
+        wrap,
         link_query,
     })
+}
+
+/// Add an explicit wrap or nowrap class to the generated `<pre>` tag.
+fn pre_with_wrap(pre: String, wrap: Option<bool>) -> String {
+    let Some(wrap) = wrap else {
+        return pre;
+    };
+    let class = if wrap { "wrap" } else { "nowrap" };
+    if let Some(rest) = pre.strip_prefix("<pre class=\"") {
+        if let Some(end) = rest.find('"') {
+            let existing = &rest[..end];
+            let after = &rest[end + 1..];
+            return format!("<pre class=\"{existing} {class}\"{after}");
+        }
+    } else if let Some(rest) = pre.strip_prefix("<pre>") {
+        return format!("<pre class=\"{class}\">{rest}");
+    }
+    pre
 }
 
 /// Render the text preview, optionally with presentation-only line numbers.
@@ -2207,6 +3093,7 @@ async fn view_inner(
                         .unwrap_or_else(|| text_pre_view(&s.text, options.line_numbers)),
                     None => text_pre_view(&s.text, options.line_numbers),
                 };
+                let pre = pre_with_wrap(pre, options.wrap);
                 body.push_str(&format!(
                     "<hr>\
                      <div class=\"content-box\"><button type=\"button\" class=\"copy-content\" \
@@ -2228,7 +3115,100 @@ async fn view_inner(
         ));
     }
     body.push_str(COPY_LINK_SCRIPT);
-    page(&footer, heading, None, true, &body).into_response()
+    page(&footer, heading, None, true, PageKind::View, &body).into_response()
+}
+
+async fn diff_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let store = state.store();
+    if let Err(resp) = check_read_auth(&store, &headers) {
+        return resp;
+    }
+    let footer = Footer::from_config(&store.config);
+    let Some(a) = query
+        .get("a")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    else {
+        return bad_request_page(&footer, "provide a and b paste IDs");
+    };
+    let Some(b) = query
+        .get("b")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+    else {
+        return bad_request_page(&footer, "provide a and b paste IDs");
+    };
+    let first = match store.head_metadata(a).await {
+        Ok(meta) => meta,
+        Err(error) => return error_page(&footer, error),
+    };
+    let second = match store.head_metadata(b).await {
+        Ok(meta) => meta,
+        Err(error) => return error_page(&footer, error),
+    };
+    if first.expired {
+        return error_page(&footer, StoreError::Expired(first.id));
+    }
+    if second.expired {
+        return error_page(&footer, StoreError::Expired(second.id));
+    }
+    let first_main = first.content_type.split(';').next().unwrap_or("").trim();
+    let second_main = second.content_type.split(';').next().unwrap_or("").trim();
+    if !text_preview_type(first_main) || !text_preview_type(second_main) {
+        return bad_request_page(&footer, "diff supports only text pastes");
+    }
+    let first_slice = match store.fetch_text(&first.id, 0, Some(MAX_DIFF_BYTES)).await {
+        Ok(slice) => slice,
+        Err(error) => return error_page(&footer, error),
+    };
+    let second_slice = match store.fetch_text(&second.id, 0, Some(MAX_DIFF_BYTES)).await {
+        Ok(slice) => slice,
+        Err(error) => return error_page(&footer, error),
+    };
+    let diff = match diff_text_lines(&first_slice.text, &second_slice.text) {
+        Ok(diff) => diff,
+        Err(message) => return bad_request_page(&footer, &message),
+    };
+    let added = diff
+        .iter()
+        .filter(|line| line.kind == DiffKind::Add)
+        .count();
+    let removed = diff
+        .iter()
+        .filter(|line| line.kind == DiffKind::Delete)
+        .count();
+    let first_name = first.words.as_deref().unwrap_or(&first.id);
+    let second_name = second.words.as_deref().unwrap_or(&second.id);
+    let mut body = format!(
+        "<p><a href=\"/view/{}\">{}</a> vs <a href=\"/view/{}\">{}</a></p>\
+         <p class=\"diff-summary\">{added} added, {removed} removed</p>",
+        html_escape(&first.id),
+        html_escape(first_name),
+        html_escape(&second.id),
+        html_escape(second_name),
+    );
+    if first_slice.truncated || second_slice.truncated {
+        body.push_str("<p class=\"muted\">Text truncated at 1 MiB for this diff.</p>");
+    }
+    body.push_str("<pre class=\"diff\">");
+    for line in &diff {
+        let (class, marker) = match line.kind {
+            DiffKind::Same => ("diff-same", "  "),
+            DiffKind::Add => ("diff-add", "+ "),
+            DiffKind::Delete => ("diff-delete", "- "),
+        };
+        body.push_str(&format!(
+            "<span class=\"diff-line {class}\">{}{}</span>",
+            marker,
+            html_escape(&line.text)
+        ));
+    }
+    body.push_str("</pre>");
+    page(&footer, "Diff", None, true, PageKind::Other, &body).into_response()
 }
 
 async fn favicon_handler(State(state): State<AppState>) -> Response {
@@ -2332,6 +3312,7 @@ pub fn ui_router(state: AppState) -> Router<AppState> {
         .route("/pastes", get(list_handler))
         .route("/view/{date}/{random}", get(view_dated))
         .route("/view/{random}", get(view_bare))
+        .route("/diff", get(diff_handler))
         .layer(map_response(deny_framing))
 }
 
@@ -2936,6 +3917,7 @@ mod tests {
             "<script>alert(1)</script>",
             None,
             true,
+            PageKind::Other,
             "",
         );
         let rendered = response_body(response).await;
@@ -2952,7 +3934,7 @@ mod tests {
 
     #[tokio::test]
     async fn page_carries_no_store() {
-        let response = page(&Footer::default(), "Home", None, true, "");
+        let response = page(&Footer::default(), "Home", None, true, PageKind::Other, "");
         assert_eq!(
             response.headers()[CACHE_CONTROL],
             "private, no-store",
@@ -2967,7 +3949,7 @@ mod tests {
 
     #[tokio::test]
     async fn footer_defaults_to_internal_use() {
-        let response = page(&Footer::default(), "Home", None, true, "");
+        let response = page(&Footer::default(), "Home", None, true, PageKind::Other, "");
         let rendered = response_body(response).await;
         assert!(
             rendered.contains("<footer>dayfly — internal use only · &copy; 2026 suorcd</footer>"),
@@ -3194,6 +4176,44 @@ mod tests {
     }
 
     #[test]
+    fn line_diff_marks_unchanged_added_and_removed_lines() {
+        let diff = diff_text_lines("one\ntwo\nthree\n", "one\nTWO\nthree\nfour\n")
+            .expect("the diff must build");
+        assert_eq!(
+            diff,
+            vec![
+                DiffLine {
+                    kind: DiffKind::Same,
+                    text: "one".to_string(),
+                },
+                DiffLine {
+                    kind: DiffKind::Delete,
+                    text: "two".to_string(),
+                },
+                DiffLine {
+                    kind: DiffKind::Add,
+                    text: "TWO".to_string(),
+                },
+                DiffLine {
+                    kind: DiffKind::Same,
+                    text: "three".to_string(),
+                },
+                DiffLine {
+                    kind: DiffKind::Add,
+                    text: "four".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn line_diff_rejects_text_over_the_line_cap() {
+        let large = "x\n".repeat(2001);
+        let error = diff_text_lines(&large, "").expect_err("the line cap must reject");
+        assert!(error.contains("2000"));
+    }
+
+    #[test]
     fn view_options_default_to_the_configured_line_numbers() {
         let query = HashMap::new();
         let options = parse_view_options(&query, true).expect("defaults must parse");
@@ -3256,5 +4276,28 @@ mod tests {
         query.insert("syntax".to_string(), "rust".to_string());
         let options = parse_view_options(&query, false).expect("the options must parse");
         assert_eq!(options.link_query, "?line_numbers=on&syntax=rust");
+    }
+
+    #[test]
+    fn view_options_parse_and_normalize_wrap() {
+        let mut query = HashMap::new();
+        let options = parse_view_options(&query, false).expect("defaults must parse");
+        assert_eq!(options.wrap, None);
+        assert_eq!(options.link_query, "");
+
+        query.insert("wrap".to_string(), "1".to_string());
+        let options = parse_view_options(&query, false).expect("wrap=1 must parse");
+        assert_eq!(options.wrap, Some(true));
+        assert_eq!(options.link_query, "?wrap=on");
+
+        query.insert("wrap".to_string(), "no".to_string());
+        let options = parse_view_options(&query, false).expect("wrap=no must parse");
+        assert_eq!(options.wrap, Some(false));
+        assert_eq!(options.link_query, "?wrap=off");
+
+        query.insert("wrap".to_string(), "maybe".to_string());
+        let error = parse_view_options(&query, false).expect_err("a bad wrap must fail");
+        assert!(error.contains("wrap"));
+        assert!(error.contains("expected"));
     }
 }
