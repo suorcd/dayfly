@@ -191,6 +191,18 @@ pre.curl-hint{white-space:pre;word-wrap:normal;background:#091833}
 img{max-width:100%;height:auto;border:1px dashed #0abdc6;border-radius:8px}
 footer{text-align:center;font-size:.85rem;margin-top:2rem;padding-top:1rem;border-top:1px dashed #0abdc6;color:#e3e8fc;opacity:.8}
 .muted{opacity:.7} .expired{color:#ff6b6b}
+.shortcut-help{position:fixed;top:1rem;right:1rem;z-index:20;width:min(23rem,calc(100vw - 2rem));max-height:calc(100vh - 2rem);overflow:auto;padding:1rem 1.25rem;background:#091833;border:1px dashed #0abdc6;border-radius:8px;box-shadow:0 0 24px rgba(10,189,198,.35)}
+.shortcut-help[hidden]{display:none}
+.shortcut-help h2{margin-top:0}
+.shortcut-help h3{font-size:1rem;color:#0abdc6;margin:1rem 0 .35rem}
+.shortcut-help dl{display:grid;grid-template-columns:auto 1fr;gap:.35rem .75rem;margin:0}
+.shortcut-help dt{margin:0;white-space:nowrap}
+.shortcut-help dd{margin:0}
+.shortcut-help-close{position:absolute;top:.75rem;right:.75rem;font-size:.85rem;padding:.15rem .5rem}
+.shortcut-help-open{font-size:.95rem;padding:.25rem .5rem;background:none;border:1px dashed transparent;border-radius:4px;color:#e3e8fc}
+.shortcut-help-open:hover{border-color:#0abdc6;box-shadow:0 0 10px rgba(10,189,198,.35)}
+kbd{font-family:inherit;font-size:.85rem;padding:.05rem .35rem;border:1px solid #0abdc6;border-radius:4px;background:rgba(19,62,124,.5)}
+tr.paste-row.selected td{background:rgba(10,189,198,.18);border-color:#ea00d9}
 @media (max-width:768px){body{padding:12px} header{flex-direction:column} nav{flex-direction:column;align-items:flex-start;gap:.5rem} nav a{font-size:.9rem}}
 "#;
 
@@ -357,6 +369,240 @@ const DROPZONE_SCRIPT: &str = r#"<script>
 })();
 </script>"#;
 
+/// Keyboard shortcuts shared by every server-rendered page.
+///
+/// The script ignores keys that start in a text field, so typing in a
+/// form or a search box keeps the normal browser behavior. The help
+/// pane and the header help button stay hidden until the script runs.
+const SHORTCUTS_SCRIPT: &str = r#"<script>
+(() => {
+  const help = document.getElementById('shortcut-help');
+  const openButton = document.getElementById('shortcut-help-open');
+  const closeButton = document.getElementById('shortcut-help-close');
+  if (!help || !openButton || !closeButton) return;
+
+  const rows = Array.from(document.querySelectorAll('tr.paste-row'));
+  const search = document.querySelector('input[name="q"]');
+  const form = document.querySelector('form[action="/ui/create"]');
+  const copyContent = document.querySelector('.copy-content');
+  const copyLink = document.querySelector('.copy-link');
+  const metadataToggle = document.getElementById('metadata-toggle');
+  const rawLink = document.querySelector('a.button[href^="/raw/"]');
+  const listPage = rows.length > 0 || Boolean(search);
+  const viewPage = Boolean(copyLink || copyContent || metadataToggle);
+  let selectedRow = -1;
+  let pendingG = false;
+  let pendingTimer = 0;
+  let helpReturnFocus = null;
+
+  openButton.hidden = false;
+
+  const inTextField = (target) => {
+    if (!(target instanceof Element)) return false;
+    if (target.isContentEditable) return true;
+    if (target.closest('textarea, select, [contenteditable]')) return true;
+    const input = target.closest('input');
+    if (!input) return false;
+    const type = (input.getAttribute('type') || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'file', 'button', 'submit', 'reset', 'range', 'color'].includes(type);
+  };
+
+  const isInteractive = (target) => {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest('a, button, summary, input, textarea, select, [contenteditable]'));
+  };
+
+  const setHelpOpen = (open) => {
+    help.hidden = !open;
+    openButton.setAttribute('aria-expanded', String(open));
+    if (open) {
+      helpReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      closeButton.focus();
+    } else {
+      if (help.contains(document.activeElement)) {
+        if (helpReturnFocus && document.contains(helpReturnFocus)) {
+          helpReturnFocus.focus();
+        } else {
+          openButton.focus();
+        }
+      }
+      helpReturnFocus = null;
+    }
+  };
+
+  openButton.addEventListener('click', () => setHelpOpen(help.hidden));
+  closeButton.addEventListener('click', () => setHelpOpen(false));
+
+  const selectRow = (index) => {
+    if (rows.length === 0) return;
+    const next = Math.max(0, Math.min(rows.length - 1, index));
+    rows.forEach((row, position) => row.classList.toggle('selected', position === next));
+    selectedRow = next;
+    rows[next].scrollIntoView({ block: 'nearest' });
+  };
+
+  const stepRow = (delta) => {
+    if (rows.length === 0) return;
+    if (selectedRow === -1) {
+      selectRow(delta > 0 ? 0 : rows.length - 1);
+    } else {
+      selectRow(selectedRow + delta);
+    }
+  };
+
+  const goTop = () => {
+    if (listPage && rows.length > 0) {
+      selectRow(0);
+    }
+    window.scrollTo(0, 0);
+  };
+
+  const goBottom = () => {
+    if (listPage && rows.length > 0) {
+      selectRow(rows.length - 1);
+    } else {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    }
+  };
+
+  const clearPending = () => {
+    pendingG = false;
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer);
+      pendingTimer = 0;
+    }
+  };
+
+  const startPending = () => {
+    clearPending();
+    pendingG = true;
+    pendingTimer = window.setTimeout(clearPending, 1500);
+  };
+
+  document.addEventListener('keydown', (event) => {
+    if (event.defaultPrevented || event.isComposing) return;
+
+    // Ctrl+Enter or Cmd+Enter submits the new paste form from any field.
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey) {
+      if (!form) return;
+      const submit = form.querySelector('button[type="submit"]');
+      if (submit && submit.disabled) return;
+      event.preventDefault();
+      if (typeof form.requestSubmit === 'function') {
+        form.requestSubmit();
+      } else {
+        form.submit();
+      }
+      return;
+    }
+
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+    if (event.key === 'Escape') {
+      if (!help.hidden) {
+        event.preventDefault();
+        setHelpOpen(false);
+        return;
+      }
+      if (pendingG) {
+        event.preventDefault();
+        clearPending();
+      }
+      return;
+    }
+
+    if (inTextField(event.target)) return;
+
+    if (pendingG) {
+      const key = event.key;
+      clearPending();
+      if (key === 'n' || key === 'p' || key === 'a' || key === 'g') {
+        event.preventDefault();
+        if (key === 'n') window.location.href = '/';
+        else if (key === 'p') window.location.href = '/pastes';
+        else if (key === 'a') window.location.href = '/.well-known/dayfly.json';
+        else goTop();
+      }
+      return;
+    }
+
+    if (event.key === '?') {
+      event.preventDefault();
+      setHelpOpen(help.hidden);
+      return;
+    }
+
+    if (!help.hidden) return;
+
+    if (event.key === 'g') {
+      event.preventDefault();
+      startPending();
+      return;
+    }
+
+    if (event.key === 'G') {
+      event.preventDefault();
+      goBottom();
+      return;
+    }
+
+    if (event.key === 'j' || event.key === 'k') {
+      event.preventDefault();
+      const delta = event.key === 'j' ? 1 : -1;
+      if (listPage) {
+        stepRow(delta);
+      } else {
+        window.scrollBy(0, delta * 80);
+      }
+      return;
+    }
+
+    if (event.key === '/') {
+      if (!search) return;
+      event.preventDefault();
+      search.focus();
+      if (typeof search.select === 'function') search.select();
+      return;
+    }
+
+    if (event.key === 'Enter' && listPage) {
+      if (isInteractive(event.target)) return;
+      if (selectedRow >= 0 && rows[selectedRow]) {
+        const link = rows[selectedRow].querySelector('a[href^="/view/"]');
+        if (link) {
+          event.preventDefault();
+          link.click();
+        }
+      }
+      return;
+    }
+
+    if (event.key === 'c' && viewPage && copyContent) {
+      event.preventDefault();
+      copyContent.click();
+      return;
+    }
+
+    if (event.key === 'y' && viewPage && copyLink) {
+      event.preventDefault();
+      copyLink.click();
+      return;
+    }
+
+    if (event.key === 'm' && metadataToggle) {
+      event.preventDefault();
+      metadataToggle.click();
+      return;
+    }
+
+    if (event.key === 'r' && rawLink) {
+      event.preventDefault();
+      rawLink.click();
+    }
+  });
+})();
+</script>"#;
+
 /// Nav items in display order: `(href, label)`.
 const NAV_ITEMS: [(&str, &str); 3] = [
     ("/", "new paste"),
@@ -417,6 +663,77 @@ const COPY_LINK_SCRIPT: &str = r#"<script>
 })();
 </script>"#;
 
+/// Which page-specific shortcut group the help pane shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageKind {
+    Other,
+    NewPaste,
+    List,
+    View,
+}
+
+fn motion_shortcuts() -> &'static str {
+    r#"<section><h3>Page motions</h3><dl>
+<dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Scroll down or up</dd>
+<dt><kbd>g</kbd> <kbd>g</kbd></dt><dd>Go to the top</dd>
+<dt><kbd>G</kbd></dt><dd>Go to the bottom</dd>
+</dl></section>"#
+}
+
+/// Build the hidden keyboard shortcut help pane for one page.
+fn shortcut_help(kind: PageKind, body: &str) -> String {
+    let mut sections = String::from(
+        r#"<section><h3>Global</h3><dl>
+<dt><kbd>?</kbd></dt><dd>Show or close this help pane</dd>
+<dt><kbd>g</kbd> <kbd>n</kbd></dt><dd>Open the new paste page</dd>
+<dt><kbd>g</kbd> <kbd>p</kbd></dt><dd>Open the current pastes page</dd>
+<dt><kbd>g</kbd> <kbd>a</kbd></dt><dd>Open the API description</dd>
+<dt><kbd>Esc</kbd></dt><dd>Close this pane or clear a pending key</dd>
+</dl></section>"#,
+    );
+    match kind {
+        PageKind::NewPaste => {
+            sections.push_str(
+                r#"<section><h3>New paste</h3><dl>
+<dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd> or <kbd>Cmd</kbd>+<kbd>Enter</kbd></dt><dd>Create the paste</dd>
+</dl></section>"#,
+            );
+            sections.push_str(motion_shortcuts());
+        }
+        PageKind::List => {
+            sections.push_str(
+                r#"<section><h3>Current pastes</h3><dl>
+<dt><kbd>j</kbd> / <kbd>k</kbd></dt><dd>Select the next or previous paste</dd>
+<dt><kbd>g</kbd> <kbd>g</kbd> / <kbd>G</kbd></dt><dd>Select the first or last paste</dd>
+<dt><kbd>Enter</kbd></dt><dd>Open the selected paste</dd>
+<dt><kbd>/</kbd></dt><dd>Focus the search field</dd>
+</dl></section>"#,
+            );
+        }
+        PageKind::View => {
+            sections.push_str("<section><h3>View</h3><dl>");
+            if body.contains("class=\"copy-content\"") {
+                sections.push_str("<dt><kbd>c</kbd></dt><dd>Copy the paste content</dd>");
+            }
+            sections.push_str(
+                "<dt><kbd>y</kbd></dt><dd>Copy the paste link</dd>\
+                 <dt><kbd>m</kbd></dt><dd>Open or close the metadata panel</dd>\
+                 <dt><kbd>r</kbd></dt><dd>Open the raw paste</dd>\
+                 </dl></section>",
+            );
+            sections.push_str(motion_shortcuts());
+        }
+        PageKind::Other => {
+            sections.push_str(motion_shortcuts());
+        }
+    }
+    format!(
+        "<aside id=\"shortcut-help\" class=\"shortcut-help\" aria-labelledby=\"shortcut-help-title\" hidden>\
+         <button type=\"button\" id=\"shortcut-help-close\" class=\"shortcut-help-close\" aria-label=\"Close keyboard shortcuts\">Close</button>\
+         <h2 id=\"shortcut-help-title\">Keyboard shortcuts</h2>{sections}</aside>"
+    )
+}
+
 /// Build one page. `active` names the nav href for the current page, and
 /// `show_heading` controls the `<h1>`. Pages that repeat a nav label keep
 /// the heading off.
@@ -429,6 +746,7 @@ fn page(
     title: &str,
     active: Option<&str>,
     show_heading: bool,
+    kind: PageKind,
     body: &str,
 ) -> Response {
     let title = html_escape(title);
@@ -441,9 +759,10 @@ fn page(
     } else {
         String::new()
     };
+    let help = shortcut_help(kind, body);
     let footer = footer.render();
     let mut response = Html(format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title} — dayfly</title>\n<style>{CSS}</style>\n</head>\n<body>\n<header><nav><span class=\"prompt\">~/dayfly $</span>{nav}</nav></header>\n{heading}{body}\n<footer>{footer}</footer>\n</body>\n</html>\n"
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title} — dayfly</title>\n<style>{CSS}</style>\n</head>\n<body>\n<header><nav><span class=\"prompt\">~/dayfly $</span>{nav}<button type=\"button\" id=\"shortcut-help-open\" class=\"shortcut-help-open\" aria-controls=\"shortcut-help\" aria-expanded=\"false\" hidden>?</button></nav></header>\n{heading}{body}\n{help}\n{SHORTCUTS_SCRIPT}\n<footer>{footer}</footer>\n</body>\n</html>\n"
     ))
     .into_response();
     response
@@ -533,7 +852,7 @@ pub(crate) fn not_found_page(footer: &Footer, path: &str) -> Response {
          <a class=\"button\" href=\"/\">cd /</a>\
          </div>"
     );
-    page(footer, "Not found", None, false, &body)
+    page(footer, "Not found", None, false, PageKind::Other, &body)
 }
 
 /// A styled 405 page for a path that does not accept the method.
@@ -543,6 +862,7 @@ pub(crate) fn method_not_allowed_page(footer: &Footer, path: &str) -> Response {
         "Method not allowed",
         None,
         true,
+        PageKind::Other,
         &format!(
             "<p>This method is not allowed for <code>{}</code>.</p>\
              <p><a href=\"/\">Back</a></p>",
@@ -819,7 +1139,15 @@ async fn index_handler(
     if let Some(base) = public_base(&headers, &store.config, peer_trusted) {
         body.push_str(&curl_hint(&base, store.config.http_bearer_token.is_some()));
     }
-    page(&footer, "New paste", Some("/"), false, &body).into_response()
+    page(
+        &footer,
+        "New paste",
+        Some("/"),
+        false,
+        PageKind::NewPaste,
+        &body,
+    )
+    .into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -885,6 +1213,7 @@ fn error_page(footer: &Footer, e: StoreError) -> Response {
             "Error",
             None,
             true,
+            PageKind::Other,
             &format!("<p>{}</p><p><a href=\"/\">Back</a></p>", html_escape(&msg)),
         ),
     )
@@ -900,6 +1229,7 @@ fn unauthorized_page(footer: &Footer, message: &str) -> Response {
             "Unauthorized",
             None,
             true,
+            PageKind::Other,
             &format!(
                 "<p>{}</p><p><a href=\"/\">Back</a></p>",
                 html_escape(message)
@@ -918,6 +1248,7 @@ fn bad_request_page(footer: &Footer, message: &str) -> Response {
             "Error",
             None,
             true,
+            PageKind::Other,
             &format!(
                 "<p>{}</p><p><a href=\"/\">Back</a></p>",
                 html_escape(message)
@@ -961,7 +1292,7 @@ fn created_response(stored: &StoredPaste, store: &Store, footer: &Footer) -> Res
          <input type=\"hidden\" name=\"paste_token\" value=\"{token}\">\
          <button type=\"submit\">Delete this paste</button></form>"
     );
-    page(footer, "Paste created", None, true, &body)
+    page(footer, "Paste created", None, true, PageKind::Other, &body)
 }
 
 /// Reject an obviously oversized multipart request from its Content-Length
@@ -1667,6 +1998,7 @@ async fn list_handler(
                 "Listing turned off",
                 Some("/pastes"),
                 true,
+                PageKind::Other,
                 &format!("<p>{}</p>", html_escape(LISTING_DISABLED_MESSAGE)),
             ),
         )
@@ -1866,7 +2198,7 @@ async fn list_handler(
             .unwrap_or_else(|| "—".to_string());
         let (size_value, size_unit) = human_size_parts(item.size);
         rows.push_str(&format!(
-            "<tr><td>{link_cell}</td><td>{title_cell}</td>\
+            "<tr class=\"paste-row\"><td>{link_cell}</td><td>{title_cell}</td>\
              {filename}<td><span class=\"content-type-cell\" title=\"{content_type}\">{content_type}</span></td>\
              <td class=\"size-cell\"><span class=\"size-number\">{size_value}</span><span class=\"size-unit\">{size_unit}</span></td>\
              <td>{}</td><td>{}</td>\
@@ -1885,6 +2217,7 @@ async fn list_handler(
         "Current pastes",
         Some("/pastes"),
         false,
+        PageKind::List,
         &format!(
             r#"<div class="list-panel"><form method="get" action="/pastes"><p><label>Start <input type="date" name="start" value="{}"></label> <label>End <input type="date" name="end" value="{}"></label> <label>Search <input type="search" name="q" value="{}"></label> <label>Tag <input type="text" name="tag" value="{}"></label> <button type="submit">Show range</button> <span class="hint" title="Dates are UTC. With no dates, the page shows the last {default_days} days, ending today in UTC. Set DAYFLY_LIST_DEFAULT_DAYS to change that. A blank start shows pastes up to the end. A blank end shows pastes from the start. Built from a direct bucket scan (ListObjectsV2 for each date prefix, plus HeadObject per paste). No database. Listing is O(n) in objects scanned and gets slower as the bucket grows — that slowdown is the trigger for adding a database later.">i</span></p></form>
 {token_note}<div class="table-wrap"><table><colgroup><col class="col-link"><col class="col-title"><col class="col-filename"><col class="col-content-type"><col class="col-size"><col class="col-created"><col class="col-ttl"><col class="col-action"></colgroup><thead><tr><th>{link_header}</th><th>Title</th><th>Filename</th><th>Content-Type</th><th>{size_header}</th><th>{created_header}</th><th class="ttl-header" title="days">TTL</th><th>Action</th></tr></thead><tbody>{}</tbody></table></div>{pagination}</div>"#,
@@ -2146,7 +2479,7 @@ async fn view_inner(
         ));
     }
     body.push_str(COPY_LINK_SCRIPT);
-    page(&footer, heading, None, true, &body).into_response()
+    page(&footer, heading, None, true, PageKind::View, &body).into_response()
 }
 
 async fn favicon_handler(State(state): State<AppState>) -> Response {
@@ -2831,6 +3164,7 @@ mod tests {
             "<script>alert(1)</script>",
             None,
             true,
+            PageKind::Other,
             "",
         );
         let rendered = response_body(response).await;
@@ -2847,7 +3181,7 @@ mod tests {
 
     #[tokio::test]
     async fn page_carries_no_store() {
-        let response = page(&Footer::default(), "Home", None, true, "");
+        let response = page(&Footer::default(), "Home", None, true, PageKind::Other, "");
         assert_eq!(
             response.headers()[CACHE_CONTROL],
             "private, no-store",
@@ -2862,7 +3196,7 @@ mod tests {
 
     #[tokio::test]
     async fn footer_defaults_to_internal_use() {
-        let response = page(&Footer::default(), "Home", None, true, "");
+        let response = page(&Footer::default(), "Home", None, true, PageKind::Other, "");
         let rendered = response_body(response).await;
         assert!(
             rendered.contains("<footer>dayfly — internal use only · &copy; 2026 suorcd</footer>"),

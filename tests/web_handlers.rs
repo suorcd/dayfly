@@ -197,6 +197,103 @@ async fn index_page_renders_the_combined_form_and_the_default_ttl() {
 }
 
 #[tokio::test]
+async fn new_paste_page_offers_global_and_form_shortcuts() {
+    let fake = FakeS3::start().await;
+    let app = common::app(fake.store().await);
+    let request = common::request("GET", "/", &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(
+        page.contains(
+            "<aside id=\"shortcut-help\" class=\"shortcut-help\" \
+             aria-labelledby=\"shortcut-help-title\" hidden>"
+        ),
+        "the page must render the hidden shortcut help pane: {page}"
+    );
+    assert!(
+        page.contains("id=\"shortcut-help-open\"")
+            && page.contains("aria-controls=\"shortcut-help\""),
+        "the header must offer a shortcut help button: {page}"
+    );
+    assert!(page.contains("Keyboard shortcuts"));
+    assert!(page.contains("Show or close this help pane"));
+    assert!(page.contains("<kbd>g</kbd> <kbd>n</kbd>"));
+    assert!(page.contains("Open the new paste page"));
+    assert!(page.contains("Create the paste"));
+    assert!(
+        page.contains("<kbd>Ctrl</kbd>") && page.contains("<kbd>Cmd</kbd>"),
+        "the create shortcut must list both Ctrl and Cmd: {page}"
+    );
+    assert!(
+        !page.contains("Open the selected paste"),
+        "the new paste help must not list list-page shortcuts: {page}"
+    );
+    assert!(
+        page.contains("document.addEventListener('keydown'")
+            && page.contains("inTextField(event.target)"),
+        "the page must load the shared keyboard handler and ignore text fields: {page}"
+    );
+}
+
+#[tokio::test]
+async fn list_page_offers_row_motion_shortcuts() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    store
+        .store_text(b"row text", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+    let request = common::request("GET", "/pastes", &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(
+        page.contains("<tr class=\"paste-row\">"),
+        "each paste row must be marked for keyboard selection: {page}"
+    );
+    assert!(page.contains("Open the selected paste"));
+    assert!(page.contains("Focus the search field"));
+    assert!(page.contains("Select the next or previous paste"));
+    assert!(page.contains("Select the first or last paste"));
+    assert!(
+        page.contains("querySelectorAll('tr.paste-row')"),
+        "the shortcut script must find the paste rows: {page}"
+    );
+    assert!(
+        !page.contains("Copy the paste content"),
+        "the list help must not list view-page shortcuts: {page}"
+    );
+}
+
+#[tokio::test]
+async fn view_page_offers_action_shortcuts() {
+    let fake = FakeS3::start().await;
+    let store = fake.store().await;
+    let text = store
+        .store_text(b"view text", None, None, None)
+        .await
+        .expect("text must store");
+    let app = common::app(store);
+    let request = common::request("GET", &format!("/view/{}", text.id), &[], Vec::new());
+    let (status, _, body) = common::send(&app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let page = html_text(&body);
+
+    assert!(page.contains("Copy the paste content"));
+    assert!(page.contains("Copy the paste link"));
+    assert!(page.contains("Open or close the metadata panel"));
+    assert!(page.contains("Open the raw paste"));
+    assert!(
+        !page.contains("Open the selected paste"),
+        "the view help must not list list-page shortcuts: {page}"
+    );
+}
+
+#[tokio::test]
 async fn index_page_paste_selects_a_clipboard_file_for_upload() {
     let fake = FakeS3::start().await;
     let app = common::app(fake.store().await);
