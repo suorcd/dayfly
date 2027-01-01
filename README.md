@@ -1844,15 +1844,17 @@ lists the global keys and the keys for the current page.
   `g g` and `G` go to the top and bottom.
 - Current pastes: `j` and `k` select the next or previous row. `g g`
   and `G` select the first or last row. `Enter` opens the selected
-  paste. `/` focuses the search field.
+  paste. `dd` deletes the selected paste through the row delete form.
+  `/` focuses the search field.
 - View: `c` copies the paste content, `y` copies the paste link, `m`
   opens or closes the metadata panel, and `r` opens the raw paste. On
   a text view, `/` finds text in the paste and `n`/`N` go to the next
   or previous match.
 - New paste: `Ctrl+Enter` or `Cmd+Enter` creates the paste.
 
-The script ignores keys that start in a text field. The keys do not
-include destructive actions.
+The script ignores keys that start in a text field. `dd` is the only
+destructive shortcut. It uses the same origin check and paste-token
+rules as the row Delete button.
 
 Press `:` to open command mode. `:help` opens the help pane. `:new`,
 `:pastes`, `:api`, and `:raw` open those pages. On a text view,
